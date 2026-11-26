@@ -29,10 +29,16 @@ const rows = [
   { TenantId: 1, LegalName: "Acme Pty Ltd", TradingName: "Acme", Status: "current", Expiry: new Date("2027-03-31T00:00:00Z"), PrimaryContactName: "Sam", PrimaryContactPhone: "0400 000 000", PrimaryContactEmail: "sam@acme.test", OccupancyId: "o2", Level: "Level 2", Area: "Suite 202", SizeSqm: 80 },
   { TenantId: 2, LegalName: "Vacant", TradingName: null, Status: "current", Expiry: null, PrimaryContactName: null, PrimaryContactPhone: null, PrimaryContactEmail: null, OccupancyId: null, Level: null, Area: null, SizeSqm: null },
 ];
+const agreedRows = [
+  { TenantId: 1, ServiceKind: "cleaning", Frequency: "weekly" },
+  { TenantId: 1, ServiceKind: "air_conditioning", Frequency: "" },
+];
+// The agreed-services query is told apart by its table; the SQL itself filters archived and out-of-date rows.
+const isAgreedQuery = (sql: unknown) => /TenancyAgreedServices/.test(String(sql));
 beforeEach(() => {
   jest.clearAllMocks();
   roles = [AppRole.FACILITIES];
-  query.mockResolvedValue(rows);
+  query.mockImplementation(async (_c, sql) => (isAgreedQuery(sql) ? agreedRows : rows));
 });
 it("refuses the baseline user before querying", async () => {
   roles = [AppRole.USER];
@@ -64,4 +70,45 @@ it("never selects rent or archived records", async () => {
   const sql = String(query.mock.calls[0][1]);
   expect(sql).toMatch(/ArchivedAt IS NULL/);
   expect(sql).not.toMatch(/Rent|Deposit|Incentive/i);
+});
+
+describe("agreed services (UX5)", () => {
+  type Body = { tenancies: { agreedServices?: { frequency: string | null; kind: string }[]; tenantId: number }[] };
+  it.each([AppRole.FACILITIES, AppRole.ACCOUNTS, AppRole.DIRECTOR])("gives %s each tenancy's current services as kind and frequency", async (role) => {
+    roles = [role];
+    const body = (await getBuildingDirectory(request(), ctx)).jsonBody as Body;
+    expect(body.tenancies[0].agreedServices).toEqual([
+      { frequency: "weekly", kind: "cleaning" },
+      { frequency: null, kind: "air_conditioning" },
+    ]);
+    expect(body.tenancies[1].agreedServices).toEqual([]);
+  });
+  it("gives a caller without the viewAgreedServices gate none, and never queries the table", async () => {
+    roles = [AppRole.FACILITIES];
+    // A role may pass the directory gate and not the services gate: model that by narrowing the gate.
+    const actionRoles = jest.requireActual("../action-roles") as typeof import("../action-roles");
+    const original = actionRoles.ACTION_ROLES.viewAgreedServices.gate;
+    (actionRoles.ACTION_ROLES.viewAgreedServices as { gate: readonly AppRole[] }).gate = [AppRole.ADMIN];
+    try {
+      const body = (await getBuildingDirectory(request(), ctx)).jsonBody as Body;
+      for (const tenancy of body.tenancies) expect(tenancy).not.toHaveProperty("agreedServices");
+      expect(query.mock.calls.some((call) => isAgreedQuery(call[1]))).toBe(false);
+    } finally {
+      (actionRoles.ACTION_ROLES.viewAgreedServices as { gate: readonly AppRole[] }).gate = original;
+    }
+  });
+  it("leaves archived and out-of-date services out in the query itself", async () => {
+    await getBuildingDirectory(request(), ctx);
+    const sql = String(query.mock.calls.find((call) => isAgreedQuery(call[1]))?.[1]);
+    expect(sql).toMatch(/s\.ArchivedAt IS NULL/);
+    expect(sql).toMatch(/s\.FromDate IS NULL OR s\.FromDate <= CAST\(GETDATE\(\) AS DATE\)/);
+    expect(sql).toMatch(/s\.ToDate IS NULL OR s\.ToDate >= CAST\(GETDATE\(\) AS DATE\)/);
+    expect(sql).not.toMatch(/Description|Notes|ClauseRef|Rent/);
+  });
+  it("runs two queries however many tenancies the building has", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ ...rows[0], TenantId: 100 + i, OccupancyId: `o${i}` }));
+    query.mockImplementation(async (_c, sql) => (isAgreedQuery(sql) ? agreedRows : many));
+    await getBuildingDirectory(request(), ctx);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
 });
