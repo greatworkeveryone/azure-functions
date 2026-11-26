@@ -9,7 +9,11 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { TYPES } from "tedious";
 import { ACTION_ROLES } from "../action-roles";
+import { authorizeWrite, badRequest, inTransaction, readJsonBody, txOk } from "../assetRegisterSupport";
 import { closeConnection, createRequestConnection, executeQuery } from "../db";
+import { errorMessage } from "../errorMessage";
+import { record } from "../ledger";
+import { resolveLedgerActor } from "../ledger/actor";
 import {
   AppRole,
   errorResponse,
@@ -134,5 +138,100 @@ export async function upsertFeatureFlag(
   }
 }
 
+const MAX_KEYS_PER_REQUEST = FEATURE_KEYS.length;
+
+interface FlagRowDto {
+  featureKey: string;
+  roleName: string;
+  updatedAt: string;
+  updatedBy: string;
+  visibility: string;
+}
+
+/** The keys a request names: `featureKeys` (a list) or a single `featureKey`; null when neither is usable. */
+function requestedKeys(body: Record<string, unknown>): string[] | null {
+  const raw = Array.isArray(body.featureKeys) ? body.featureKeys : typeof body.featureKey === "string" ? [body.featureKey] : null;
+  if (raw === null || raw.length === 0 || raw.length > MAX_KEYS_PER_REQUEST) return null;
+  return [...new Set(raw.map(String))];
+}
+
+/**
+ * POST /api/setFeatureStates: one state (enabled, preview or hidden) for a feature, or a list of them, for EVERY role,
+ * in one transaction (the Features screen's section switch is one request, not dozens). Admin only, like upsertFeatureFlag.
+ * Each feature that changes is ledgered with its per-role state before and after. A feature already in that state for
+ * every role is left alone and writes nothing. Flags only narrow what a role's capabilities allow, so setting a role
+ * that lacks the capability is harmless.
+ */
+export async function setFeatureStates(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
+  const auth = await authorizeWrite(request, ACTION_ROLES.manageFeatureFlags.gate);
+  if (!auth.ok) return auth.response;
+  const body = await readJsonBody(request);
+  if (!body) return badRequest("JSON object required");
+  const visibility = String(body.visibility ?? "");
+  if (!VISIBILITIES.includes(visibility as never)) return badRequest(`Unknown visibility: ${visibility}`);
+  const keys = requestedKeys(body);
+  if (keys === null) return badRequest("featureKeys must be a list of feature keys");
+  const unknown = keys.find((key) => !FEATURE_KEYS.includes(key as never));
+  if (unknown !== undefined) return badRequest(`Unknown featureKey: ${unknown}`);
+
+  let connection;
+  try {
+    connection = await createRequestConnection(auth.token);
+    const conn = connection;
+    const actor = await resolveLedgerActor(request, conn);
+    if (!actor) return { jsonBody: { error: "Unauthorised" }, status: 401 };
+    const result = await inTransaction(conn, async () => {
+      const rows: FlagRowDto[] = [];
+      const now = new Date().toISOString();
+      for (const featureKey of keys) {
+        const existing = await executeQuery(
+          conn,
+          "SELECT RoleName, Visibility FROM dbo.FeatureFlags WITH (UPDLOCK, HOLDLOCK) WHERE FeatureKey = @FeatureKey",
+          [{ name: "FeatureKey", type: TYPES.NVarChar, value: featureKey }],
+        );
+        const before: Record<string, string | null> = Object.fromEntries(ROLE_NAMES.map((role) => [role, null]));
+        for (const row of existing) before[String(row.RoleName).trim().toLowerCase()] = String(row.Visibility);
+        const after: Record<string, string> = Object.fromEntries(ROLE_NAMES.map((role) => [role, visibility]));
+        if (ROLE_NAMES.some((role) => before[role] !== visibility)) {
+          const ROLE_VALUES = ROLE_NAMES.map((_role, index) => `(@FeatureKey, @Role${index})`).join(", ");
+          await executeQuery(
+            conn,
+            `MERGE dbo.FeatureFlags AS target
+             USING (VALUES ${ROLE_VALUES}) AS src (FeatureKey, RoleName)
+               ON target.FeatureKey = src.FeatureKey AND target.RoleName = src.RoleName
+             WHEN MATCHED THEN
+               UPDATE SET Visibility = @Visibility, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @UpdatedBy
+             WHEN NOT MATCHED THEN
+               INSERT (FeatureKey, RoleName, Visibility, UpdatedBy) VALUES (src.FeatureKey, src.RoleName, @Visibility, @UpdatedBy);`,
+            [
+              { name: "FeatureKey", type: TYPES.NVarChar, value: featureKey },
+              { name: "Visibility", type: TYPES.NVarChar, value: visibility },
+              { name: "UpdatedBy", type: TYPES.NVarChar, value: auth.caller.name },
+              ...ROLE_NAMES.map((role, index) => ({ name: `Role${index}`, type: TYPES.NVarChar, value: role })),
+            ],
+          );
+          await record(conn, {
+            action: "feature_flag.set_all",
+            actor,
+            after: { roles: after },
+            before: { roles: before },
+            subject: { id: featureKey, type: "feature_flag" },
+          });
+        }
+        for (const role of ROLE_NAMES) rows.push({ featureKey, roleName: role, updatedAt: now, updatedBy: auth.caller.name, visibility });
+      }
+      return txOk(rows);
+    });
+    if (!result.ok) return result.response;
+    return { jsonBody: { featureFlags: result.value }, status: 200 };
+  } catch (error) {
+    context.error("setFeatureStates failed:", errorMessage(error));
+    return { jsonBody: { error: "The change couldn't be saved. Try again." }, status: 500 };
+  } finally {
+    if (connection) closeConnection(connection);
+  }
+}
+
 app.http("getFeatureFlags", { methods: ["GET"], authLevel: "anonymous", handler: getFeatureFlags });
 app.http("upsertFeatureFlag", { methods: ["POST"], authLevel: "anonymous", handler: upsertFeatureFlag });
+app.http("setFeatureStates", { methods: ["POST"], authLevel: "anonymous", handler: setFeatureStates });
