@@ -127,6 +127,11 @@ export const LEDGER_ACTIONS = {
   // Areas and car parks are archived, never deleted (D10). Each needs a reason.
   "occupancy.archive": { exception: true, reasonRequired: true, subjects: ["occupancy"] },
   "occupancy.unarchive": { exception: true, reasonRequired: true, subjects: ["occupancy"] },
+  // Services agreed with a tenant (UX2). Edits are ledgered; archive and restore need a reason.
+  "agreed_service.create": { exception: false, reasonRequired: false, subjects: ["agreed_service"] },
+  "agreed_service.edit": { exception: false, reasonRequired: false, subjects: ["agreed_service"] },
+  "agreed_service.archive": { exception: true, reasonRequired: true, subjects: ["agreed_service"] },
+  "agreed_service.unarchive": { exception: true, reasonRequired: true, subjects: ["agreed_service"] },
   "carpark.archive": { exception: true, reasonRequired: true, subjects: ["carpark"] },
   "carpark.unarchive": { exception: true, reasonRequired: true, subjects: ["carpark"] },
   // A tenancy's notes are archived, never deleted (D11). Each needs a reason.

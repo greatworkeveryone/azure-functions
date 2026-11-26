@@ -12,7 +12,7 @@ import { AppRole } from "../auth";
 export {};
 
 const EXPORT = join(__dirname, "..", "..", "exports", "action-roles.json");
-const PINNED_SHA256 = "304d229ec216bc5b78103296cf6f66a8f8faba3bc98d06804b92f8f2ff59ef77";
+const PINNED_SHA256 = "024189291fdf7ff23102ca30639a5f9adc8ac9fdb3f20e818fdb40f7b3f2e305";
 const entries = Object.entries(ACTION_ROLES) as [string, ActionRoles][];
 
 describe("the export", () => {

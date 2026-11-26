@@ -207,6 +207,13 @@
     "cfo",
     "director"
   ],
+  "editAgreedServices": [
+    "accounts",
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director"
+  ],
   "editAnyRentReview": [
     "accounts_manager",
     "admin",
@@ -621,6 +628,15 @@
     "admin",
     "director"
   ],
+  "viewAgreedServices": [
+    "accounts",
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director",
+    "facilities",
+    "facilities_manager"
+  ],
   "viewAiActivity": [
     "admin",
     "director"
@@ -870,6 +886,15 @@
     "admin",
     "cfo",
     "director"
+  ],
+  "viewTenantRegister": [
+    "accounts",
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director",
+    "facilities",
+    "facilities_manager"
   ],
   "viewTimesheets": [
     "accounts",
