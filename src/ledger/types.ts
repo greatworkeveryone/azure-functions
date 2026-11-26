@@ -11,6 +11,7 @@ import type { LedgerAction } from "./actions";
 export type LedgerTx = Connection;
 
 export type LedgerSubjectType =
+  | "agreed_service"
   | "app_user"
   | "approval_limit"
   | "billing_hold"
