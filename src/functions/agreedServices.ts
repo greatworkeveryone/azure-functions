@@ -253,8 +253,6 @@ async function editService(connection: Connection, id: string, expected: number,
 async function setArchived(request: HttpRequest, context: InvocationContext, archive: boolean): Promise<HttpResponseInit> {
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
-  const denied = await requireRole(request, EDIT_GATE);
-  if (denied) return denied;
 
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const id = typeof body?.AgreedServiceId === "string" ? body.AgreedServiceId : "";
@@ -321,8 +319,16 @@ async function setArchived(request: HttpRequest, context: InvocationContext, arc
   }
 }
 
-export const archiveAgreedService = (request: HttpRequest, context: InvocationContext) => setArchived(request, context, true);
-export const unarchiveAgreedService = (request: HttpRequest, context: InvocationContext) => setArchived(request, context, false);
+// Each route checks the caller's role itself, where the route guard test reads it; setArchived does the rest.
+export async function archiveAgreedService(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
+  const denied = await requireRole(request, EDIT_GATE);
+  return denied ?? setArchived(request, context, true);
+}
+
+export async function unarchiveAgreedService(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
+  const denied = await requireRole(request, EDIT_GATE);
+  return denied ?? setArchived(request, context, false);
+}
 
 app.http("getAgreedServices", { authLevel: "anonymous", handler: getAgreedServices, methods: ["GET"] });
 app.http("upsertAgreedService", { authLevel: "anonymous", handler: upsertAgreedService, methods: ["POST"] });

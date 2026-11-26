@@ -130,6 +130,7 @@ export const TENANCY_CHILD_TABLES = [
   "RentReviews",
   "RentScheduleChangeLog",
   "ScheduleChangeRequests",
+  "TenancyAgreedServices",
   "TenancyAttachments",
   "TenantNotes",
   "TenantOccupancies",

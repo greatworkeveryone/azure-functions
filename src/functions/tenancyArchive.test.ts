@@ -124,7 +124,7 @@ beforeEach(() => {
     Vacancies: 0,
   };
   tenantRow = blankRow();
-  optional = { ChangeRequests: 0, DefectsPeriods: 0, LeaseEvents: 0, RegisterDocuments: 0, SignedOff: 0 };
+  optional = { AgreedServices: 0, ChangeRequests: 0, DefectsPeriods: 0, LeaseEvents: 0, RegisterDocuments: 0, SignedOff: 0 };
   documentRow = { ArchivedAt: null, OriginalName: "lease.pdf" };
   db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
     if (/SELECT \* FROM dbo\.Tenants WITH \(UPDLOCK, HOLDLOCK\)/.test(sql)) return tenantRow ? [tenantRow] : [];
@@ -215,6 +215,7 @@ const DRAFT_HOLDINGS: [string, Record<string, unknown>, string][] = [
   ["schedule change requests", { ChangeRequests: 1 }, "1 schedule change request"],
   ["documentation register entries", { RegisterDocuments: 2 }, "2 documentation register entries"],
   ["option or renewal records", { LeaseEvents: 2 }, "2 option or renewal records"],
+  ["agreed services", { AgreedServices: 2 }, "2 agreed services"],
 ];
 
 // S1-2 (D11 re-check): every column a person can fill in on the tenancy itself is
@@ -463,6 +464,7 @@ describe.each(["deleteRegisterTenant", "deleteTenant"])("%s: only an empty draft
     expect(optionalSql).toMatch(/IF OBJECT_ID\(N'dbo\.ScheduleChangeRequests', N'U'\) IS NOT NULL\s+SELECT @Requests = COUNT\(\*\) FROM dbo\.ScheduleChangeRequests WITH \(HOLDLOCK\) WHERE TenantId = @Id/);
     expect(optionalSql).toMatch(/IF OBJECT_ID\(N'dbo\.RegisterDocuments', N'U'\) IS NOT NULL\s+SELECT @RegisterDocs = COUNT\(\*\) FROM dbo\.RegisterDocuments WITH \(HOLDLOCK\) WHERE TenantId = @Id/);
     expect(optionalSql).toMatch(/IF OBJECT_ID\(N'dbo\.LeaseEvents', N'U'\) IS NOT NULL\s+SELECT @LeaseEvents = COUNT\(\*\) FROM dbo\.LeaseEvents WITH \(HOLDLOCK\) WHERE TenantId = @Id/);
+    expect(optionalSql).toMatch(/IF OBJECT_ID\(N'dbo\.TenancyAgreedServices', N'U'\) IS NOT NULL\s+SELECT @AgreedServices = COUNT\(\*\) FROM dbo\.TenancyAgreedServices WITH \(HOLDLOCK\) WHERE TenantId = @Id/);
     expect(order(/ScheduleSignedOffAt/)).toBeGreaterThan(db.beginTransaction.mock.invocationCallOrder[0]);
   });
 
