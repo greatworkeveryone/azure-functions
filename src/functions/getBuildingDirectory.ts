@@ -1,6 +1,6 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { TYPES, type Connection } from "tedious";
-import { TENANCY_DESK } from "../action-roles";
+import { ACTION_ROLES, TENANCY_DESK } from "../action-roles";
 import { VIEW_ASSETS_ROLES } from "../assetRegister";
 import { authorize, badRequest } from "../assetRegisterSupport";
 import { errorResponse, rolesForRequest, rolesPassGate } from "../auth";
@@ -22,6 +22,17 @@ const DIRECTORY_SQL = `SELECT t.TenantId, t.LegalName, t.TradingName, t.Status, 
    AND (t.IsTest = 0 OR @ShowTest = 1)
  ORDER BY t.LegalName, t.TenantId, o.Level, o.Area`;
 
+// One batched read for the whole building (never one per tenancy): each tenancy's current agreed services,
+// kind and frequency only. Current means not archived and in date today (open-ended dates count as in date).
+const AGREED_SQL = `SELECT s.TenantId, s.ServiceKind, s.Frequency
+  FROM dbo.TenancyAgreedServices s
+  JOIN dbo.Tenants t ON t.TenantId = s.TenantId
+ WHERE s.BuildingId = @BuildingId AND s.ArchivedAt IS NULL
+   AND t.ArchivedAt IS NULL AND (t.IsTest = 0 OR @ShowTest = 1)
+   AND (s.FromDate IS NULL OR s.FromDate <= CAST(GETDATE() AS DATE))
+   AND (s.ToDate IS NULL OR s.ToDate >= CAST(GETDATE() AS DATE))
+ ORDER BY s.TenantId, s.ServiceKind, s.CreatedAt`;
+
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const isoDate = (d: unknown): string | null => {
   if (!d) return null;
@@ -30,6 +41,7 @@ const isoDate = (d: unknown): string | null => {
 };
 
 interface DirectoryTenancy {
+  agreedServices?: { frequency: string | null; kind: string }[];
   contact: { email: string; name: string; phone: string };
   expiry?: string | null;
   legalName: string;
@@ -49,7 +61,9 @@ export async function getBuildingDirectory(
     buildingId = raw === null ? NaN : Number(raw);
   if (!Number.isInteger(buildingId) || !buildingId || Math.abs(buildingId) > 2147483647)
     return badRequest("Choose a building");
-  const showLease = rolesPassGate(await rolesForRequest(request), TENANCY_DESK);
+  const callerRoles = await rolesForRequest(request);
+  const showLease = rolesPassGate(callerRoles, TENANCY_DESK);
+  const showAgreed = rolesPassGate(callerRoles, ACTION_ROLES.viewAgreedServices.gate);
   const showTest = await showTestParam(request);
   let connection: Connection | undefined;
   try {
@@ -58,6 +72,9 @@ export async function getBuildingDirectory(
       { name: "BuildingId", type: TYPES.Int, value: buildingId },
       showTest,
     ]);
+    const agreedRows = showAgreed
+      ? await executeQuery(connection, AGREED_SQL, [{ name: "BuildingId", type: TYPES.Int, value: buildingId }, showTest])
+      : [];
     const byTenant = new Map<number, DirectoryTenancy>();
     for (const row of rows) {
       const tenantId = row.TenantId as number;
@@ -85,6 +102,15 @@ export async function getBuildingDirectory(
           occupancyId: String(row.OccupancyId),
           sizeSqm: Number(row.SizeSqm) || 0,
         });
+    }
+    if (showAgreed) {
+      for (const tenancy of byTenant.values()) tenancy.agreedServices = [];
+      for (const row of agreedRows) {
+        byTenant.get(row.TenantId as number)?.agreedServices?.push({
+          frequency: text(row.Frequency) || null,
+          kind: text(row.ServiceKind),
+        });
+      }
     }
     return {
       headers: { "Cache-Control": "no-store" },
