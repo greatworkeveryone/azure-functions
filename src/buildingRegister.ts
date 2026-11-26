@@ -12,7 +12,20 @@ export interface RegisterContact {
   organisation: string;
   phone: string;
   email: string;
+  /** When the contact can be reached ("24 hours", "Weekdays 7am to 5pm"); empty when not recorded. */
+  hours: string;
+  /** Shown first, under Emergency, on the building page. */
+  emergency: boolean;
 }
+/** How to get in and where things are, for someone standing in or phoning about the building (UX3). */
+export interface BuildingAccessNotes {
+  afterHoursEntry: string;
+  alarmPanel: string;
+  carPark: string;
+  loadingDock: string;
+  masterKeys: string;
+}
+export const ACCESS_NOTE_KEYS = ["afterHoursEntry", "alarmPanel", "loadingDock", "carPark", "masterKeys"] as const;
 export interface BuildingProfile {
   ownershipEntity: string;
   legalDescription: string;
@@ -22,7 +35,15 @@ export interface BuildingProfile {
   notes: string;
   lots: BuildingLot[];
   contacts: RegisterContact[];
+  accessNotes: BuildingAccessNotes;
 }
+export const emptyAccessNotes = (): BuildingAccessNotes => ({
+  afterHoursEntry: "",
+  alarmPanel: "",
+  carPark: "",
+  loadingDock: "",
+  masterKeys: "",
+});
 export const emptyBuildingProfile = (): BuildingProfile => ({
   ownershipEntity: "",
   legalDescription: "",
@@ -32,6 +53,14 @@ export const emptyBuildingProfile = (): BuildingProfile => ({
   notes: "",
   lots: [],
   contacts: [],
+  accessNotes: emptyAccessNotes(),
+});
+/** A stored profile with the fields added since it was saved filled in, so older rows read the same as new ones. */
+export const withProfileDefaults = (stored: Partial<BuildingProfile>): BuildingProfile => ({
+  ...emptyBuildingProfile(),
+  ...stored,
+  accessNotes: { ...emptyAccessNotes(), ...(stored.accessNotes ?? {}) },
+  contacts: (stored.contacts ?? []).map((c) => ({ ...c, emergency: c.emergency === true, hours: c.hours ?? "" })),
 });
 const text = (v: unknown, max: number, label: string) => {
   if (v === undefined || v === null) return "";
@@ -100,6 +129,8 @@ export function parseBuildingProfile(body: Record<string, unknown>): {
       organisation: text(c.organisation, 200, "Organisation"),
       phone: text(c.phone, 80, "Phone"),
       email: text(c.email, 254, "Email"),
+      hours: text(c.hours, 120, "Contact hours"),
+      emergency: c.emergency === true,
     };
     if (!clean.name || !clean.role) throw new Error("Each contact needs a name and role");
     if (clean.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean.email))
@@ -113,11 +144,15 @@ export function parseBuildingProfile(body: Record<string, unknown>): {
     `${l.lotNumber}|${l.planNumber}|${l.titleReference}`.toLocaleLowerCase("en-AU"),
   );
   if (new Set(keys).size !== keys.length) throw new Error("Each lot reference must appear once");
+  const rawNotes = p.accessNotes === undefined || p.accessNotes === null ? {} : row(p.accessNotes);
+  const accessNotes = emptyAccessNotes();
+  for (const key of ACCESS_NOTE_KEYS) accessNotes[key] = text(rawNotes[key], 1000, "Access note");
   return {
     buildingId,
     revision,
     profile: {
       ...base,
+      accessNotes,
       ownershipEntity: text(p.ownershipEntity, 240, "Ownership entity"),
       legalDescription: text(p.legalDescription, 2000, "Legal description"),
       notes: text(p.notes, 6000, "Notes"),

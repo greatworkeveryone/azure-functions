@@ -2,7 +2,7 @@ import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/fu
 import { TYPES, type Connection } from "tedious";
 import { authorize, badRequest, notFound } from "../assetRegisterSupport";
 import { VIEW_ASSETS_ROLES } from "../assetRegister";
-import { emptyBuildingProfile } from "../buildingRegister";
+import { emptyBuildingProfile, withProfileDefaults } from "../buildingRegister";
 import { errorResponse } from "../auth";
 import { closeConnection, createRequestConnection, executeQuery } from "../db";
 export async function getBuildingRegister(
@@ -36,7 +36,7 @@ export async function getBuildingRegister(
       headers: { "Cache-Control": "no-store" },
       jsonBody: {
         buildingId,
-        profile: current.ProfileJson ? JSON.parse(current.ProfileJson) : emptyBuildingProfile(),
+        profile: current.ProfileJson ? withProfileDefaults(JSON.parse(current.ProfileJson)) : emptyBuildingProfile(),
         revision: current.Revision ?? 0,
         updatedAt: current.UpdatedAt ?? null,
         updatedBy: current.UpdatedBy ?? null,

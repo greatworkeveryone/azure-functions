@@ -26,6 +26,7 @@ const READS: Read[] = [
   { anchor: "async function getReviewsDue(", file: "functions/tenancy.ts", mode: "toggle" },
   { anchor: "const FIGURES_HEAD =", file: "portfolioOccupancy.ts", mode: "toggle", passes: "async function getPortfolioOccupancy(", passesIn: "functions/tenancy.ts" },
   { anchor: "async function getTenants(", file: "functions/tenants.ts", mode: "toggle" },
+  { anchor: "const DIRECTORY_SQL =", file: "functions/getBuildingDirectory.ts", mode: "toggle", passes: "export async function getBuildingDirectory(" },
   { anchor: "async function getInspections(", file: "functions/inspections.ts", mode: "toggle" },
   { anchor: "async function getKeys(", file: "functions/keys.ts", mode: "toggle" },
   { anchor: "async function handleGetVacancies(", file: "functions/vacancies.ts", mode: "toggle" },
