@@ -24,7 +24,7 @@ export async function getTenantDirectory(request: HttpRequest, context: Invocati
   const buildingId = buildingRaw === null ? null : Number(buildingRaw);
   if (buildingId !== null && !Number.isInteger(buildingId)) return { status: 400, jsonBody: { error: "buildingId must be a number" } };
 
-  const seesRent = rolesPassGate(await rolesForRequest(request), RENT_ROLES);
+  const seesMoney = rolesPassGate(await rolesForRequest(request), RENT_ROLES);
   const showTest = await showTestParam(request);
   const params: SqlParam[] = [showTest, { name: "BuildingId", type: TYPES.Int, value: buildingId }];
 
@@ -53,7 +53,7 @@ export async function getTenantDirectory(request: HttpRequest, context: Invocati
     }
     return {
       status: 200,
-      jsonBody: { tenants: rows.map((row) => directoryRowToApi(row, premises.get(row.TenantId as number) ?? [], seesRent)) },
+      jsonBody: { tenants: rows.map((row) => directoryRowToApi(row, premises.get(row.TenantId as number) ?? [], seesMoney)) },
     };
   } catch (error: unknown) {
     context.error("getTenantDirectory failed:", errorMessage(error));

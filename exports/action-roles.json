@@ -212,7 +212,8 @@
     "accounts_manager",
     "admin",
     "cfo",
-    "director"
+    "director",
+    "facilities_manager"
   ],
   "editAnyRentReview": [
     "accounts_manager",

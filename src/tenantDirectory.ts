@@ -36,7 +36,7 @@ export interface TenantDirectoryRow {
 
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
 
-export function directoryRowToApi(row: Record<string, unknown>, premises: string[], seesRent: boolean): TenantDirectoryRow {
+export function directoryRowToApi(row: Record<string, unknown>, premises: string[], seesMoney: boolean): TenantDirectoryRow {
   const rent = row.RentPerAnnum === null || row.RentPerAnnum === undefined ? null : Number(row.RentPerAnnum);
   return {
     abn: text(row.Abn),
@@ -52,10 +52,11 @@ export function directoryRowToApi(row: Record<string, unknown>, premises: string
     isTest: row.IsTest === true,
     legalName: String(row.LegalName ?? ""),
     myobId: text(row.MyobId),
-    nextReviewDate: sqlDateToIso(row.NextReviewDate),
+    // Review dates belong to the money side of a lease: left out for roles without it.
+    nextReviewDate: seesMoney ? sqlDateToIso(row.NextReviewDate) : null,
     openJobs: Number(row.OpenJobs) || 0,
     premises,
-    rentPerAnnum: seesRent ? rent : null,
+    rentPerAnnum: seesMoney ? rent : null,
     status: String(row.Status ?? ""),
     tenantId: row.TenantId as number,
     tradingName: text(row.TradingName),

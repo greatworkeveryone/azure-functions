@@ -61,6 +61,8 @@ const TENANCY_DESK: readonly AppRole[] = [A.ACCOUNTS, A.ACCOUNTS_APPROVAL, A.ADM
 // Facilities answer tenants' messages, so they read the tenant register and what has been agreed with a tenant,
 // but not rent (the register withholds it from them, as getPortfolioOccupancy does). Only the tenancy desk edits.
 const TENANT_READERS: readonly AppRole[] = [...TENANCY_DESK, A.FACILITIES, A.FACILITIES_APPROVAL];
+// Agreed services are written by the tenancy desk and by facilities managers (orchestrator decision, 26 Nov 2026).
+const AGREED_SERVICE_EDITORS: readonly AppRole[] = [...TENANCY_DESK, A.FACILITIES_APPROVAL];
 const REVIEW_APPROVERS: readonly AppRole[] = [A.ACCOUNTS_APPROVAL, A.CFO, A.DIRECTOR];
 const ADMIN_TEST_ONLY = "admin acts on test records only (beta sprint decision 4), and a screen doesn't know whether a record is one";
 
@@ -289,9 +291,9 @@ export const ACTION_ROLES = {
     why: "Write procedure drafts and ask a director to approve one (PROCEDURE_EDITOR_GATE, procedureRoles.ts).",
   },
   editAgreedServices: {
-    gate: TENANCY_DESK,
+    gate: AGREED_SERVICE_EDITORS,
     routes: ["upsertAgreedService", "archiveAgreedService", "unarchiveAgreedService"],
-    why: "Add, edit, archive and restore the services agreed with a tenant under a tenancy (the tenancy edit roles). Archive needs a reason and every change is ledgered.",
+    why: "Add, edit, archive and restore the services agreed with a tenant under a tenancy (the tenancy edit roles and facilities managers). Archive needs a reason and every change is ledgered.",
   },
   editTenancy: {
     gate: TENANCY_DESK,

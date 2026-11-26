@@ -73,7 +73,7 @@ beforeEach(() => {
 const ran = (pattern: RegExp) => db.executeQuery.mock.calls.some((call: unknown[]) => pattern.test(String(call[1])));
 
 describe("who may read and who may write", () => {
-  it("reads are the tenancy desk and facilities; writes are the tenancy desk only", async () => {
+  it("reads are the tenancy desk and facilities; writes are the tenancy desk and facilities managers", async () => {
     await handlers.getAgreedServices(get("tenancyId=7"), ctx);
     await handlers.upsertAgreedService(post(VALID), ctx);
     await handlers.archiveAgreedService(post({ AgreedServiceId: "svc-1", Reason: "x", Version: 3 }), ctx);
@@ -81,7 +81,8 @@ describe("who may read and who may write", () => {
     const gates = auth.requireRole.mock.calls.map((call: unknown[]) => call[1]);
     expect(gates).toEqual([ACTION_ROLES.viewAgreedServices.gate, ACTION_ROLES.editAgreedServices.gate, ACTION_ROLES.editAgreedServices.gate, ACTION_ROLES.editAgreedServices.gate]);
     expect(gates[0]).toEqual(expect.arrayContaining([AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.DIRECTOR]));
-    expect(gates[1]).toEqual([AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.ADMIN, AppRole.DIRECTOR]);
+    expect(gates[1]).toEqual([AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.ADMIN, AppRole.DIRECTOR, AppRole.FACILITIES_APPROVAL]);
+    expect(gates[1]).not.toContain(AppRole.FACILITIES);
   });
 
   it.each(["getAgreedServices", "upsertAgreedService", "archiveAgreedService", "unarchiveAgreedService"])("%s answers 403 before touching the database", async (name) => {

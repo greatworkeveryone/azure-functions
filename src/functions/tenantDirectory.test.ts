@@ -39,7 +39,7 @@ beforeEach(() => {
   db.executeQuery.mockImplementation(async (_c: unknown, sql: string) =>
     /FROM dbo\.TenantOccupancies/.test(sql)
       ? [{ Area: "Suite 4", Level: "Level 3", TenantId: 7 }, { Area: "", Level: "Level 4", TenantId: 7 }]
-      : [{ BuildingId: 3, Commencement: new Date("2024-01-01"), Expiry: new Date("2027-01-31"), LegalName: "Acme Pty Ltd", OpenJobs: 2, PrimaryContactName: "Jo", RentPerAnnum: 120000, Status: "current", TenantId: 7 }],
+      : [{ BuildingId: 3, Commencement: new Date("2024-01-01"), NextReviewDate: new Date("2027-01-01"), Expiry: new Date("2027-01-31"), LegalName: "Acme Pty Ltd", OpenJobs: 2, PrimaryContactName: "Jo", RentPerAnnum: 120000, Status: "current", TenantId: 7 }],
   );
 });
 
@@ -59,11 +59,15 @@ it("gives the tenancy desk the rent, and the premises and open job count", async
   expect(db.executeQuery.mock.calls[0][2]).toEqual(expect.arrayContaining([expect.objectContaining({ name: "BuildingId", value: 3 })]));
 });
 
-it("withholds the rent from facilities", async () => {
+it("withholds rent and review figures from facilities, server-side", async () => {
   auth.rolesForRequest.mockResolvedValue([AppRole.FACILITIES]);
   const res = await handler(req(), ctx);
   expect(res.jsonBody.tenants[0].rentPerAnnum).toBeNull();
-  expect(JSON.stringify(res.jsonBody)).not.toContain("120000");
+  expect(res.jsonBody.tenants[0].nextReviewDate).toBeNull();
+  const payload = JSON.stringify(res.jsonBody);
+  expect(payload).not.toContain("120000");
+  expect(payload).not.toMatch(/rentPerAnnum":\d/);
+  expect(payload).not.toContain("2027-01-01");
 });
 
 it("leaves archived tenancies out and refuses a bad building id", async () => {
