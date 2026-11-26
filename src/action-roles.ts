@@ -57,7 +57,7 @@ const roles = (list: readonly string[]): readonly AppRole[] => list as readonly 
 // Job actions: the handlers named in `routes` read these gates directly.
 const JOB_EDIT: readonly AppRole[] = [A.ADMIN, A.DIRECTOR, A.FACILITIES, A.FACILITIES_APPROVAL, A.ACCOUNTS, A.ACCOUNTS_APPROVAL];
 const JOB_READ: readonly AppRole[] = JOB_EDIT;
-const TENANCY_DESK: readonly AppRole[] = [A.ACCOUNTS, A.ACCOUNTS_APPROVAL, A.ADMIN, A.DIRECTOR];
+export const TENANCY_DESK: readonly AppRole[] = [A.ACCOUNTS, A.ACCOUNTS_APPROVAL, A.ADMIN, A.DIRECTOR];
 const REVIEW_APPROVERS: readonly AppRole[] = [A.ACCOUNTS_APPROVAL, A.CFO, A.DIRECTOR];
 const ADMIN_TEST_ONLY = "admin acts on test records only (beta sprint decision 4), and a screen doesn't know whether a record is one";
 
@@ -660,8 +660,8 @@ export const ACTION_ROLES = {
   manageStaffReporting: { gate: [A.CFO,A.DIRECTOR], routes: ["getStaffReporting", "saveStaffReporting"], why: "CFO reporting controls for leave routing; no money or timesheet authority changes." },
   viewBuildingRegister: {
     gate: VIEW_ASSETS_ROLES,
-    routes: ["getBuildingRegister"],
-    why: "Read building, lot and contact details; existing operational-reader roles.",
+    routes: ["getBuildingRegister", "getBuildingDirectory"],
+    why: "Read building, lot and contact details, and who is on which level (getBuildingDirectory: names, areas and the on-site contact only; lease end is added for TENANCY_DESK callers); existing operational-reader roles.",
   },
   editBuildingRegister: {
     gate: MANAGE_ASSET_TYPES_ROLES,
