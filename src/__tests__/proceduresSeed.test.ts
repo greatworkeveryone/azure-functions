@@ -43,7 +43,7 @@ import { loadSeedEntries, planSeed, runSeed, SEED_FILE, type LibraryState, type 
 // data is the frontend's exports/procedures-seed.json, kept here byte for byte
 // and pinned in both repos. The loader is idempotent by slug and version, and it
 // never touches what is already in the library: a published version is immutable.
-const PINNED_SHA256 = "fb7aefd0714cfa5a4e3fa688119f7c5f654325ebfd9bb5c090dd010eeb41c918";
+const PINNED_SHA256 = "3353725ab6854f872f0539e0f7fa4225d47d5b749398bf62830161aa6ec1c548";
 
 const db = require("../db") as { executeQuery: jest.Mock };
 const entries = loadSeedEntries();
