@@ -25,6 +25,7 @@ export type LedgerSubjectType =
   | "defects_period"
   | "escalation"
   | "escalation_policy"
+  | "feature_flag"
   | "incentive"
   | "inspection"
   | "invoice"

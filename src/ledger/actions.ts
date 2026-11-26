@@ -303,6 +303,8 @@ export const LEDGER_ACTIONS = {
   "escalation.resolve": { exception: false, reasonRequired: false, subjects: ["escalation"] },
   "escalation.supersede": { exception: false, reasonRequired: false, subjects: ["escalation"] },
   "escalation.withdraw": { exception: true, reasonRequired: true, subjects: ["escalation"] },
+  // UX4: an admin setting a feature, or a section's features, on, off or preview for every role at once (Admin > Features).
+  "feature_flag.set_all": { exception: false, reasonRequired: false, subjects: ["feature_flag"] },
 
   // Decision requests (jobs plan A1). The subject is the job the question is about
   // and `after` is the request itself; the escalation that chases it writes its own

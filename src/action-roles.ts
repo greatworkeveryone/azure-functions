@@ -627,7 +627,7 @@ export const ACTION_ROLES = {
   manageFeatureFlags: {
     gate: [A.ADMIN],
     match: "exact",
-    routes: ["upsertFeatureFlag"],
+    routes: ["setFeatureStates", "upsertFeatureFlag"],
     why: "Change who sees a feature (Admin > Features): admin only (Connor, 2 Nov 2026). Directors keep viewing the matrix (viewAdmin).",
   },
   manageEscalationPolicies: {
