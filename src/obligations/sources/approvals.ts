@@ -5,7 +5,8 @@
 import { executeQuery, type SqlRow } from "../../db";
 import { holdEndsAt } from "../../contractorContactHold";
 import type { Candidate, SourceAdapter } from "../types";
-import { holds, iso, sameText, text } from "../util";
+import { roleLabel } from "../../escalation/roles";
+import { holds, iso, personName, sameText, text } from "../util";
 
 export interface ApprovalFacts {
   broadcasts: SqlRow[];
@@ -56,7 +57,7 @@ export const approvalsSource: SourceAdapter<ApprovalFacts> = {
       const aboutMe = viewer.oid !== null && row.TargetOid === viewer.oid;
       const canAct = !own && !aboutMe && holds(viewer, "decideRoleGrant");
       if (!canAct && !own) continue;
-      add({ canAct, from: text(row.RequestedByName), group: canAct ? "decide" : "waiting", id: `role_grant:${row.GrantID}`, kind: "role_grant", link: "/admin/users", subject: `${text(row.TargetName) ?? "A person"} to become ${String(row.RequestedRole).replace(/_/g, " ")}`, verb: canAct ? "Confirm role" : "Waiting for a second person", waitingSince: iso(row.RequestedAt), with: canAct ? null : "a director or another admin" });
+      add({ canAct, from: text(row.RequestedByName), group: canAct ? "decide" : "waiting", id: `role_grant:${row.GrantID}`, kind: "role_grant", link: "/admin/users", subject: `Request to change ${personName(row.TargetName) ?? "a person"}’s role to ${roleLabel(String(row.RequestedRole))}`, verb: canAct ? "Confirm role" : "Waiting for a second person", waitingSince: iso(row.RequestedAt), with: canAct ? null : "a director or another admin" });
     }
     for (const row of facts.contacts) {
       const changed = row.ContactChangedAt instanceof Date ? row.ContactChangedAt : null;

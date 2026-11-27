@@ -24,6 +24,17 @@ export function makeViewer(input: { email?: string | null; name: string; oid?: s
 
 export const text = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
 
+/**
+ * A person's name for a sentence. Where only an email is on file (someone invited who has not signed in yet),
+ * its first part stands in as the name: "paolo.rossi@example.com" reads "Paolo Rossi".
+ */
+export function personName(value: unknown): string | null {
+  const raw = text(value);
+  if (!raw || !raw.includes("@")) return raw;
+  const words = raw.split("@")[0].split(/[._-]+/).filter(Boolean);
+  return words.length > 0 ? words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ") : raw;
+}
+
 export const num = (value: unknown): number | null => (value === null || value === undefined || Number.isNaN(Number(value)) ? null : Number(value));
 
 export const iso = (value: unknown): string | null => (value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : null);

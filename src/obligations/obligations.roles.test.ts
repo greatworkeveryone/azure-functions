@@ -6,6 +6,7 @@
 import { world, viewerOf, ROLES } from "../__tests__/fixtures/obligationsWorld";
 import { deriveObligations, waitingOnMe } from "./derive";
 import type { Obligation, ObligationGroup } from "./types";
+import { personName } from "./util";
 
 jest.mock("@azure/functions", () => ({ ...jest.requireActual("@azure/functions"), app: { http: jest.fn(), timer: jest.fn() } }));
 
@@ -75,6 +76,17 @@ describe("what each role sees", () => {
     expect(waitingOnMe(list.totals)).toBe(16);
     expect(list.items.length).toBeLessThan(list.totals.decide + list.totals.do + list.totals.waiting);
     expect(list.more.decide + list.more.do).toBeGreaterThan(0);
+  });
+
+  // Connor, 27 Nov 2026: the line says what is being asked, with the person's name rather than their email.
+  it("words a pending role grant as a request, naming the person and the role", () => {
+    const { ctx, sources } = world();
+    const grant = deriveObligations(sources, viewerOf("admin"), ctx).items.find((item) => item.id === "role_grant:1");
+    expect(grant?.subject).toBe("Request to change Fran Officer’s role to Director");
+    expect(personName("paolo@randazzo.properties")).toBe("Paolo");
+    expect(personName("jo.de-luca@example.com")).toBe("Jo De Luca");
+    expect(personName("Fran Officer")).toBe("Fran Officer");
+    expect(personName("  ")).toBeNull();
   });
 
   it("says which sources could not be read instead of reading as nothing waiting", () => {
