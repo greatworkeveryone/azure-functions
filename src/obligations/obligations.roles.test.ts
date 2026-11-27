@@ -89,6 +89,12 @@ describe("what each role sees", () => {
     expect(personName("  ")).toBeNull();
   });
 
+  it("sends a reported problem to Job Intake, the page that exists", () => {
+    const { ctx, sources } = world();
+    const intake = deriveObligations(sources, viewerOf("facilities_manager"), ctx).items.find((item) => item.kind === "intake");
+    expect(intake?.link).toBe("/incoming?wrId=1900000001");
+  });
+
   it("says which sources could not be read instead of reading as nothing waiting", () => {
     const { ctx, sources } = world();
     expect(deriveObligations(sources, viewerOf("director"), ctx, ["quotes"]).unavailable).toEqual(["quotes"]);

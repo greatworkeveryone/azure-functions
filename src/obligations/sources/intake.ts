@@ -32,7 +32,8 @@ export const intakeSource: SourceAdapter<SqlRow[]> = {
         id: `intake:${row.WorkRequestID}`,
         key: `intake:${row.WorkRequestID}`,
         kind: "intake",
-        link: `/jobs/intake?workRequestId=${row.WorkRequestID}`,
+        // Job Intake is /incoming and opens a request from ?wrId (there is no /jobs/intake page).
+        link: `/incoming?wrId=${row.WorkRequestID}`,
         place: text(row.BuildingName),
         subject: clip(text(row.Details) ?? "A reported problem"),
         verb: mine || own ? "Waiting to be looked at" : "Look at reported problem",
