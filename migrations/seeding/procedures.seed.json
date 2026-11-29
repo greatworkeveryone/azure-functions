@@ -459,7 +459,7 @@
       {
         "id": "jobs-11",
         "kind": "paragraph",
-        "text": "Under \"Job Board\" one sentence counts the board: how many jobs are open, how many are overdue for an update, and how many are **waiting on me**. Press a number to narrow the board to those jobs; press it again to see them all. The \"Waiting on me\" group at the top lists the same jobs. My work counts the same jobs plus anything waiting on you elsewhere in Floorplan, so its number can be larger."
+        "text": "Under \"Job Board\" one sentence counts the board: how many jobs are open, how many are overdue for an update, and how many are **waiting on me**, with unassigned jobs your team could pick up counted beside it (\"3 waiting on me (+ 2 unassigned)\"). Press a number to narrow the board to those jobs. A chip beside the filters shows the board is narrowed; remove it, or press \"Show all jobs\", to see the rest. The \"Waiting on me\" group at the top lists the same jobs. My work counts the same jobs plus anything waiting on you elsewhere in Floorplan, so its number can be larger."
       },
       {
         "id": "jobs-12",
@@ -471,7 +471,7 @@
         "id": "jobs-13",
         "items": [
           "Where you see \"Record invoice in MYOB\" or \"Record purchase order in MYOB\", that is you telling Floorplan you have entered it in MYOB. It can't check, so only record it when it is true. The job closes once everything is recorded.",
-          "The job's menu (\"Job actions\") holds the rest: History on a phone, Edit details, Escalate, Download PDF and Archive.",
+          "The job's menu (\"Job actions\") holds the rest: History on a phone, Edit details, Add a file, Change flags, Escalate, Download PDF and Archive.",
           "Attachments go with the job, so quotes, photos and invoices stay together and the packet at the end is complete."
         ],
         "kind": "list",
