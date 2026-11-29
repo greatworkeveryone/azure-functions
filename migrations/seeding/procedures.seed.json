@@ -406,7 +406,7 @@
       {
         "id": "jobs-3",
         "kind": "paragraph",
-        "text": "**Every job shows where it is, and one next action.** The state line under the job's name says the step (\"Step 3 of 8 · Raise purchase order\") and who it is waiting on. Beside the steps there is one button for what needs to happen now: \"Request quotes\", \"Add received quote\", \"Approve quote\", \"Raise purchase order\", \"Mark work complete\", \"Add the invoice\", \"Approve invoice\", \"Record invoice in MYOB\", \"Close job\". Pressing it does that step, or takes you to it."
+        "text": "**Every job shows where it is, and one next action.** The status chip under the job's name says the step (\"Raise purchase order\") and the line beside it says who it is waiting on. Beside the steps there is one button for what needs to happen now: \"Request quotes\", \"Add received quote\", \"Approve quote\", \"Raise purchase order\", \"Mark work complete\", \"Add the invoice\", \"Approve invoice\", \"Record invoice in MYOB\", \"Close job\". Pressing it does that step, or takes you to it."
       },
       {
         "id": "jobs-4",
