@@ -406,7 +406,7 @@
       {
         "id": "jobs-3",
         "kind": "paragraph",
-        "text": "**Every job shows where it is, and one next action.** The status chip under the job's name says the step (\"Raise purchase order\") and the line beside it says who it is waiting on. Beside the steps there is one button for what needs to happen now: \"Request quotes\", \"Add received quote\", \"Approve quote\", \"Raise purchase order\", \"Mark work complete\", \"Add the invoice\", \"Approve invoice\", \"Record invoice in MYOB\", \"Close job\". Pressing it does that step, or takes you to it."
+        "text": "**Every job shows where it is, and one next action.** The coloured tag under the job's name says the step (\"Raise purchase order\") and the line beside it says who it is waiting on. Press the tag to see every step and where the job is; the tab the job is at is marked \"Now\". At the foot of the job there is one button for what needs to happen now, worded \"Next:\" and then the step: \"Request quotes\", \"Add received quote\", \"Approve quote\", \"Raise purchase order\", \"Mark work complete\", \"Add the invoice\", \"Approve invoice\", \"Record invoice in MYOB\", \"Close job\". Pressing it does that step, or takes you to it."
       },
       {
         "id": "jobs-4",
@@ -471,7 +471,10 @@
         "id": "jobs-13",
         "items": [
           "Where you see \"Record invoice in MYOB\" or \"Record purchase order in MYOB\", that is you telling Floorplan you have entered it in MYOB. It can't check, so only record it when it is true. The job closes once everything is recorded.",
-          "The job's menu (\"Job actions\") holds the rest: History on a phone, Edit details, Add a file, Change flags, Escalate, Download PDF and Archive.",
+          "The right-hand side of a job is the same on every tab: updates and history, who it is assigned to, its department and tenant, and its flags (Stalled, On-charge to tenant, In-house job), which save when you switch them. \"Edit\" sits beside the description, and \"Upload\" beside Files.",
+          "\"Actions\" at the top of a job holds the rest: Put on hold, Escalate, Download PDF and Archive.",
+          "Being assigned says who is responsible, not who may help. Anyone whose role allows it can add a quote on a colleague's job with \"Add a quote I already have\" on the Quotes tab.",
+          "Floorplan records who has opened a job and shows it under Updates (\"Seen by\"). Reminders stop when someone adds an update, not when someone looks.",
           "Attachments go with the job, so quotes, photos and invoices stay together and the packet at the end is complete."
         ],
         "kind": "list",
