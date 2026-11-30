@@ -11,6 +11,7 @@ const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const { checkMigrations, runMigrations } = require("../dist/migrate");
 const { MIGRATE_USAGE, parseMigrateArgs, resolveMigrationTarget } = require("../dist/migrate-cli");
+const { failureAnnotation, withDatabaseResume } = require("../dist/migrate-resume");
 const { connectionFactory } = require("./lib/sql-connection.cjs");
 
 const ROOT = path.join(__dirname, "..");
@@ -52,7 +53,8 @@ async function main() {
   console.log(`Mode:   ${args.mode === "apply" ? "APPLY" : "dry run (nothing is changed)"}`);
   if (args.mode === "apply" && !args.allowDirty) assertCleanMigrations();
 
-  const connect = connectionFactory(target);
+  // A paused serverless database is waited for (up to about 3 minutes).
+  const connect = withDatabaseResume(connectionFactory(target), { log: console.log });
   if (args.mode === "apply") {
     await runMigrations(connect, console.log, { lockTimeoutMs: 5_000, target });
     return 0;
@@ -65,7 +67,9 @@ async function main() {
 main().then(
   (code) => process.exit(code),
   (err) => {
-    console.error(err instanceof Error ? err.message : err);
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(message);
+    if (process.env.GITHUB_ACTIONS === "true") console.log(failureAnnotation(message));
     process.exit(1);
   },
 );
