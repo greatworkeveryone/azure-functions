@@ -30,7 +30,7 @@ export interface PresentedAction {
   label: string;
   /** "Waiting on you" is true. */
   onViewer: boolean;
-  /** The short line for a pill or a row: "Waiting on Terry", "Waiting on Facilities · unassigned", "Waiting on you". */
+  /** The short line for a pill or a row: "Waiting on Terry", "Waiting on Facilities · Unassigned", "Waiting on you". */
   waitLine: string;
 }
 
@@ -51,7 +51,7 @@ const isTeamWide = (next: NextAction): boolean =>
   !next.person && next.waitingOnUserId === null && next.capability !== null && HELD_BY_EVERY_JOB_ROLE.has(next.capability);
 
 function isViewerTurn(next: NextAction, viewer: StepViewer): boolean {
-  // A job nobody owns is waiting on a team, not on one person: "Waiting on Facilities · unassigned".
+  // A job nobody owns is waiting on a team, not on one person: "Waiting on Facilities · Unassigned".
   if (next.unassigned || isTeamWide(next)) return false;
   if (next.waitingOnUserId !== null) return next.waitingOnUserId === viewer.userId;
   // A named assignee with no user id on record (older jobs): match by name. A team is everyone who holds the capability.
@@ -63,7 +63,7 @@ function waitLineOf(next: NextAction, onViewer: boolean): string {
   if (next.action === "unblock") return "On hold";
   if (onViewer) return "Waiting on you";
   if (next.externalWait) return `Waiting on ${next.externalWait}`;
-  return `Waiting on ${next.who}${next.unassigned ? " · unassigned" : ""}`;
+  return `Waiting on ${next.who}${next.unassigned ? " · Unassigned" : ""}`;
 }
 
 export function presentNextAction(next: NextAction, viewer: StepViewer): PresentedAction {

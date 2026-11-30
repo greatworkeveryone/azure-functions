@@ -26,7 +26,7 @@ const knownCapability = (capability: string): boolean => capability in ROLE_TABL
 
 /** SHA-256 of each shared file, the same in both repos. */
 const PINS: Record<string, string> = {
-  "jobStepPresent.ts": "c728e2d2d57eb80aad7d600fce2247331c8e9851b94107f50af0b9a7f383f0b3",
+  "jobStepPresent.ts": "7e000af1307f5f6580fcf501a62f7a6cf665b9657d59f2a0b02b073285e065fd",
   "jobStepResolver.ts": "ce13e0af48e34ad1c882b064e23b8249c8b215199c584da5815b752bad4e1c4e",
   "jobStepResolver.vectors.json": "b9c3d2df846df2d372ca516e512f2fc9e9a3cb82a06c053af231924c7c8aea53",
   "jobStepTypes.ts": "322d10525efea0677a0dabadd4e49806b7724194f0ff27ac5bc91f4855bf36ce",
@@ -176,7 +176,7 @@ describe("job step resolver: shared vectors", () => {
     const unowned = resolveJobStep(factsOf({ status: "New" })).nextAction;
     const owned = resolveJobStep(factsOf({ assignee: { name: "Terry Other", userId: 99 }, status: "New" })).nextAction;
     const mine = resolveJobStep(factsOf({ assignee: { name: "Fran Officer", userId: 1 }, status: "New" })).nextAction;
-    expect(presentNextAction(unowned, viewerOf(5)).waitLine).toBe("Waiting on Facilities · unassigned");
+    expect(presentNextAction(unowned, viewerOf(5)).waitLine).toBe("Waiting on Facilities · Unassigned");
     expect(presentNextAction(unowned, viewerOf(5)).onViewer).toBe(false);
     expect(presentNextAction(owned, viewerOf(5)).waitLine).toBe("Waiting on Terry Other");
     expect(presentNextAction(mine, viewerOf(0)).waitLine).toBe("Waiting on you");
