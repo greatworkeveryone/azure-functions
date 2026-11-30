@@ -711,8 +711,8 @@ export const ACTION_ROLES = {
   },
   viewJobs: {
     gate: JOB_READ,
-    routes: ["getJobs", "getJob", "getCoverNotes"],
-    why: "Read jobs, their history and their packet, and who is covering a job while its owner is away.",
+    routes: ["getJobs", "getJob", "getCoverNotes", "markJobViewed", "getJobViews"],
+    why: "Read jobs, their history and their packet, who is covering a job while its owner is away, and the log of who has opened a job.",
   },
   viewKeys: {
     gate: [A.FACILITIES, A.FACILITIES_APPROVAL],
