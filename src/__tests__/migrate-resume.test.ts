@@ -52,4 +52,14 @@ describe("failureAnnotation", () => {
     expect(line).toContain("%0A");
     expect(line).toContain("100%25");
   });
+
+  it("leaves out the server, the database and the caller's address from a firewall refusal", () => {
+    const line = failureAnnotation(
+      "Cannot open server 'rp-sql' requested by the login. Client with IP address '203.0.113.7' is not allowed to access the server. Database 'staging-db' on server 'rp-sql' is not currently available.",
+    );
+    expect(line).not.toContain("rp-sql");
+    expect(line).not.toContain("staging-db");
+    expect(line).not.toContain("203.0.113.7");
+    expect(line).toContain("is not allowed to access the server");
+  });
 });

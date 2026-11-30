@@ -40,7 +40,10 @@ export function withDatabaseResume<T>(connect: () => Promise<T>, options: Resume
 export function failureAnnotation(message: string): string {
   const safe = message
     .replace(/[\w-]+\.database\.windows\.net/gi, "<server>")
-    .replace(/on server '[^']*'/gi, "on server '<server>'")
+    // The run page of a public repository shows this line to anyone: no server or database name, no address.
+    .replace(/\bserver '[^']*'/gi, "server '<server>'")
+    .replace(/\bdatabase '[^']*'/gi, "database '<database>'")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, "<address>")
     .slice(0, 800);
   const escaped = safe.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
   return `::error title=Migrations did not apply::${escaped}`;
