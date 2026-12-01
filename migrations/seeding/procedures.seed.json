@@ -459,20 +459,25 @@
       {
         "id": "jobs-11",
         "kind": "paragraph",
-        "text": "Under \"Job Board\" one sentence counts the board: how many jobs are open, how many are overdue for an update, and how many are **waiting on me**, with unassigned jobs your team could pick up counted beside it (\"3 waiting on me (+ 2 unassigned)\"). Press a number to narrow the board to those jobs. A chip beside the filters shows the board is narrowed; remove it, or press \"Show all jobs\", to see the rest. The \"Waiting on me\" group at the top lists the same jobs. My work counts the same jobs plus anything waiting on you elsewhere in Floorplan, so its number can be larger."
+        "text": "Under \"Job Board\" one sentence counts the board: how many jobs are open, how many are overdue for an update, and how many are **waiting on me**, with unassigned jobs your team could pick up counted beside it (\"3 waiting on me (+ 2 unassigned)\"). Press a number to narrow the board to those jobs. A chip beside the filters shows the board is narrowed; remove it, or press \"Show all jobs\", to see the rest. The \"Waiting on me\" group at the top lists the same jobs."
       },
       {
         "id": "jobs-12",
+        "kind": "paragraph",
+        "text": "My work counts those jobs plus anything waiting on you elsewhere in Floorplan, so its number can be larger."
+      },
+      {
+        "id": "jobs-13",
         "kind": "heading",
         "level": 2,
         "text": "Worth knowing"
       },
       {
-        "id": "jobs-13",
+        "id": "jobs-14",
         "items": [
           "Where you see \"Record invoice in MYOB\" or \"Record purchase order in MYOB\", that is you telling Floorplan you have entered it in MYOB. It can't check, so only record it when it is true. The job closes once everything is recorded.",
           "The right-hand side of a job is the same on every tab: updates and history, who it is assigned to, its department and tenant, and its flags (Stalled, On-charge to tenant, In-house job), which save when you switch them. \"Edit\" sits beside the description, and \"Upload\" beside Files.",
-          "\"Actions\" at the top of a job holds the rest: Put on hold, Escalate, Download PDF and Archive.",
+          "\"Actions\" at the top of a job holds the rest: Put on hold, Escalate, Download PDF and Archive job.",
           "Being assigned says who is responsible, not who may help. Anyone whose role allows it can add a quote on a colleague's job with \"Add a quote I already have\" on the Quotes tab.",
           "Floorplan records who has opened a job and shows it under Updates (\"Seen by\"). Reminders stop when someone adds an update, not when someone looks.",
           "Attachments go with the job, so quotes, photos and invoices stay together and the packet at the end is complete."
