@@ -202,7 +202,11 @@ export async function runKeyImport(
 
 // ── History ──────────────────────────────────────────────────────────────────
 
+export interface KeyImportAction { action: "undo" | "redo"; keyCount: number; leftAloneCount: number; actedByName: string; actedAt: string }
+
 export interface KeyImportSummary {
+  /** Every undo and put-back that changed a key, oldest first. */
+  actions: KeyImportAction[];
   id: number; fileName: string; rowCount: number; createdCount: number; skippedCount: number; errorCount: number;
   importedByName: string; importedAt: string;
   undoneAt: string | null; undoneByName: string | null; undoneCount: number | null;
@@ -233,6 +237,16 @@ export async function listKeyImports(connection: Connection): Promise<KeyImportS
      FROM dbo.KeyImports ORDER BY ImportedAt DESC, Id DESC`,
     [],
   );
+  const actionRows = await executeQuery(
+    connection,
+    `SELECT ImportId, Action, KeyCount, LeftAloneCount, ActedByName, ActedAt
+     FROM dbo.KeyImportActions ORDER BY ActedAt, Id`,
+    [],
+  );
+  const actionsOf = (importId: number): KeyImportAction[] =>
+    actionRows.filter((a: any) => a.ImportId === importId).map((a: any) => ({
+      action: a.Action, keyCount: a.KeyCount, leftAloneCount: a.LeftAloneCount, actedByName: a.ActedByName, actedAt: toIso(a.ActedAt),
+    }));
   return rows.map((r: any): KeyImportSummary => {
     const undone = r.UndoneAt != null;
     const redone = r.RedoneAt != null;
@@ -244,6 +258,7 @@ export async function listKeyImports(connection: Connection): Promise<KeyImportS
       redoneAt: redone ? toIso(r.RedoneAt) : null, redoneByName: r.RedoneByName ?? null,
       state: !undone ? "live" : archivedByUndo > 0 ? "undone" : "restored",
       archivedByUndo,
+      actions: actionsOf(r.Id),
       canUndo: (Number(r.LiveItems) || 0) > 0,
       canRedo: archivedByUndo > 0,
     };
@@ -281,6 +296,25 @@ export type UndoResult =
 
 const importParam = (importId: number): SqlParam => ({ name: "ImportId", type: TYPES.Int, value: importId });
 const isTrue = (v: unknown): boolean => v === true || v === 1;
+
+/** The durable record of one undo or put-back, in the same transaction as the change (migration 208). */
+async function recordAction(
+  connection: Connection, importId: number, action: "undo" | "redo", keyCount: number, leftAloneCount: number, caller: Caller,
+): Promise<void> {
+  await executeQuery(
+    connection,
+    `INSERT INTO dbo.KeyImportActions (ImportId, Action, KeyCount, LeftAloneCount, ActedById, ActedByName)
+     VALUES (@ImportId, @Action, @KeyCount, @LeftAlone, @ById, @ByName)`,
+    [
+      importParam(importId),
+      { name: "Action", type: TYPES.VarChar, value: action },
+      { name: "KeyCount", type: TYPES.Int, value: keyCount },
+      { name: "LeftAlone", type: TYPES.Int, value: leftAloneCount },
+      { name: "ById", type: TYPES.NVarChar, value: caller.id },
+      { name: "ByName", type: TYPES.NVarChar, value: caller.name },
+    ],
+  );
+}
 
 /**
  * Locks the keys of an import (those whose item is still "live" for an undo, or "archived by undo" for a
@@ -409,6 +443,7 @@ export async function undoImport(connection: Connection, importId: number, calle
         importParam(importId),
       ],
     );
+    await recordAction(connection, importId, "undo", archived.length, leftAlone.length, caller);
     await commitTransaction(connection);
     return { ok: true, archived: archived.length, leftAlone };
   } catch (error) {
@@ -516,6 +551,7 @@ export async function redoImport(connection: Connection, importId: number, calle
         importParam(importId),
       ],
     );
+    await recordAction(connection, importId, "redo", restored.length, leftAlone.length, caller);
     await commitTransaction(connection);
     return { ok: true, restored: restored.length, leftAlone };
   } catch (error) {

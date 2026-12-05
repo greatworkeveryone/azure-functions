@@ -34,3 +34,19 @@ describe.each(["getKeys", "getKeyDetail"])("%s reads only tables a migration cre
     expect(created.has(table.toLowerCase())).toBe(true);
   });
 });
+
+// The history route (getKeyImports -> listKeyImports in store.ts) reads 207's and 208's tables.
+describe("getKeyImports reads only tables a migration creates", () => {
+  const store = readFileSync(join(root, "src", "keyImport", "store.ts"), "utf8");
+  const start = store.indexOf("export async function listKeyImports");
+  const body = store.slice(start, store.indexOf("\n}\n", start));
+  const tables = [...new Set([...body.matchAll(/\bdbo\.(\w+)/g)].map((m) => m[1]))];
+
+  it("includes the actions table (the scan found the function)", () => {
+    expect(tables).toEqual(expect.arrayContaining(["KeyImports", "KeyImportItems", "KeyImportActions"]));
+  });
+
+  it.each(tables)("dbo.%s is created by a migration", (table) => {
+    expect(created.has(table.toLowerCase())).toBe(true);
+  });
+});

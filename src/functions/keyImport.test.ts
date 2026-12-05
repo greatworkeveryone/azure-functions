@@ -56,6 +56,7 @@ interface Imp { [field: string]: any }
 let state: { keys: K[]; items: Item[]; imports: Imp[]; version: number; nextKey: number; nextImport: number };
 let saved: string | null;
 let writes: string[];
+let actions: Imp[] = [];
 let beforeArchive: (() => void) | null = null;
 const fresh = () => {
   state = { keys: [], items: [], imports: [], version: 0, nextKey: 1, nextImport: 1 };
@@ -105,6 +106,11 @@ function sql(text: string, params: { name: string; value: unknown }[] = []): unk
     Object.assign(i, { CreatedCount: val(params, "Created"), SkippedCount: val(params, "Skipped"), ErrorCount: val(params, "Errors") });
     return [];
   }
+  if (/^INSERT INTO dbo\.KeyImportActions/.test(q)) {
+    actions.push({ ImportId: val(params, "ImportId"), Action: val(params, "Action"), KeyCount: val(params, "KeyCount"), LeftAloneCount: val(params, "LeftAlone"), ActedByName: val(params, "ByName"), ActedAt: new Date() });
+    return [];
+  }
+  if (/^SELECT ImportId, Action, KeyCount/.test(q)) return actions;
   if (/^SELECT TOP 200/.test(q)) {
     return [...state.imports].reverse().map((i) => ({
       ...i,
@@ -181,6 +187,7 @@ beforeEach(() => {
   fresh();
   writes = [];
   beforeArchive = null;
+  actions = [];
   saved = null;
   auth.requireRole.mockResolvedValue(null);
   db.executeQuery.mockImplementation(async (_c: unknown, text: string, params: { name: string; value: unknown }[]) => sql(text, params));
@@ -500,6 +507,24 @@ describe("undoKeyImport and redoKeyImport", () => {
     expect(res.jsonBody.leftAlone).toHaveLength(5);
     expect(writes).toEqual([]);
     expect(state.imports[0].RedoneAt).toBeNull();
+  });
+
+  it("every undo and put-back that changes a key is recorded durably, oldest first, and a no-op records nothing", async () => {
+    const keys = await imported();
+    keys[0].Checkouts = 1;
+    await undo(json({ importId: 1 }), ctx);
+    await redo(json({ importId: 1 }), ctx);
+    expect(actions.map((a) => [a.Action, a.KeyCount, a.LeftAloneCount])).toEqual([["undo", 4, 1], ["redo", 4, 0]]);
+    expect(actions[0]).toMatchObject({ ImportId: 1, ActedByName: expect.any(String) });
+    const before = actions.length;
+    state.keys.forEach((x) => { x.Checkouts = 1; });
+    await undo(json({ importId: 1 }), ctx); // archives nothing
+    bump(state.keys[1]);
+    await undo(json({ importId: 1 }), ctx);
+    expect(actions).toHaveLength(before);
+    const list = (await history({ headers: { get: () => null } } as unknown as HttpRequest, ctx)).jsonBody.imports[0];
+    expect(list.actions.map((a: any) => [a.action, a.keyCount, a.leftAloneCount])).toEqual([["undo", 4, 1], ["redo", 4, 0]]);
+    expect(list.actions[0]).toMatchObject({ actedByName: expect.any(String), actedAt: expect.any(String) });
   });
 
   it("every undo and put-back is logged with who, how many and how many were left alone", async () => {
