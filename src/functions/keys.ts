@@ -3,9 +3,7 @@
 // is submitted; callers include the returned URL in their request body.
 
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
-import type ExcelJS from "exceljs";
 import { loadExcelJS } from "../xlsx-load";
-import { assertSafeXlsx, XlsxRejectedError } from "../xlsx-safe";
 import { type Connection, TYPES } from "tedious";
 import {
   beginTransaction,
@@ -28,7 +26,10 @@ import { uploadKeyPhotoBlob, keyPhotoReadSasUrl } from "../blob-storage";
 import { CHECKIN_KEYS_ROLES, CHECKOUT_KEYS_ROLES } from "../keyRoles";
 import { bytesMatchMediaType, isAllowedContentType, MAX_SIZE_BYTES, normaliseMediaType } from "../upload-constants";
 import { parseIsoDateTime } from "../iso-datetime";
-import { cellValueText } from "../xlsx-cells";
+import { KEY_SUB_TYPES, CODE_SUB_TYPES, ITEM_TYPES, KEY_NUMBER_PATTERN, KEY_NUMBER_RULE, REGISTRATIONS } from "../keyImport/rules";
+import { readKeyImportFile } from "../keyImport/file";
+import { analyseFile, runKeyImport } from "../keyImport/store";
+import { countKeyRows } from "../keyImport/analyse";
 import { syncKeyLostReportedStandalone } from "../keyPlannerSync";
 import { rollbackQuietly, rowVersionHex } from "../tenancyScheduleWrite";
 import { showTestParam, testFlagForCreate } from "../test-data";
@@ -64,26 +65,6 @@ function callerFromToken(token: string): UserRef {
 
 // Storage location is free text ("Cabinet B, hook 14"); the screens suggest
 // what other keys already use. There is deliberately no fixed list.
-
-/** Largest key spreadsheet accepted. A real register is well under 1 MB. */
-const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
-const MAX_IMPORT_ROWS = 2000; // matches serviceScheduleImport
-
-const KEY_SUB_TYPES = [
-  "Normal", "BiLock", "Dimpled", "Safe", "Laser Tracked", "Cylinder",
-  "Tubular", "Window", "Fob (RFID)", "Keycard", "Padlock", "ABLOY", "Lockwood",
-] as const;
-
-const CODE_SUB_TYPES = [
-  "Door Code", "Mechanical Code Lock", "Electronic Keypad", "Smart Lock", "Padlock/Chain",
-] as const;
-
-const ITEM_TYPES = ["key", "code"] as const;
-// A key number or code ID: letters, digits and - _ . / only. Mirrors
-// command-centre's KEY_NUMBER_PATTERN (src/helpers/keys.ts); this copy enforces.
-const KEY_NUMBER_PATTERN = /^[A-Za-z0-9._/-]+$/;
-const KEY_NUMBER_RULE = "Key number can only use letters, numbers and - _ . /";
-const REGISTRATIONS = ["standard", "registered"] as const;
 
 /** Text with something in it: a description of spaces is no description (createKey and updateKey). */
 const hasText = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
@@ -1388,8 +1369,13 @@ async function keyImportTemplate(
 }
 
 // ── POST /api/bulkImportKeys ──────────────────────────────────────────────────
-// Role-restricted: Admin or facilities_manager only.
-// Accepts multipart/form-data with an 'file' field (XLSX).
+// Role-restricted: BULK_CREATE_ROLES. Accepts multipart/form-data with a 'file' field (XLSX) and an
+// optional 'includeRows' field (JSON array of row numbers: the "looks like an existing key" rows the
+// person ticked "Add anyway" for). The file is read and sorted by the same code previewKeyImport uses
+// (src/keyImport), so the two cannot disagree. The new keys, the dbo.KeyImports record of the import and
+// the "untouched since import" evidence are written in ONE transaction: a failure midway leaves nothing
+// half-recorded. A row that fails validation, or loses a race to UQ_Keys_Building_KeyNumber, is reported
+// for that row and does not fail the import. A file with nothing to create writes nothing at all.
 
 async function bulkImportKeys(
   request: HttpRequest,
@@ -1405,173 +1391,31 @@ async function bulkImportKeys(
 
   let connection;
   try {
-    const formData = await request.formData();
-    const file = formData.get("file") as File | null;
-    if (!file) return { status: 400, jsonBody: { error: "'file' field required" } };
-    if (file.size > MAX_IMPORT_BYTES) {
-      return {
-        status: 413,
-        jsonBody: {
-          error: `That file is ${(file.size / 1024 / 1024).toFixed(0)} MB. Keys sheets are normally under 1 MB; the limit is 10 MB. Save it as .xlsx and remove blank rows.`,
-        },
-      };
-    }
-
-    const buffer = Buffer.from(await file.arrayBuffer());
-    // Refuse zip bombs before ExcelJS unpacks the file into memory (sprint F, code review 2).
-    try {
-      assertSafeXlsx(buffer);
-    } catch (error) {
-      if (error instanceof XlsxRejectedError) return { status: 400, jsonBody: { error: error.message } };
-      throw error;
-    }
-    const { Workbook } = await loadExcelJS();
-    const wb = new Workbook();
-    await wb.xlsx.load(buffer as unknown as ExcelJS.Buffer);
-    // Use "Keys" sheet by name — don't rely on index since the template has hidden reference sheets
-    const ws = wb.getWorksheet("Keys") ??
-      wb.worksheets.find((s) => !s.name.startsWith("_")) ??
-      wb.worksheets[0];
-    if (!ws) return { status: 400, jsonBody: { error: "No readable sheet found in uploaded file" } };
-
-    // Build header→column index map from row 1
-    const headerMap = new Map<string, number>();
-    ws.getRow(1).eachCell((cell, colNum) => {
-      const h = cellValueText(cell.value);
-      if (h) headerMap.set(h, colNum);
-    });
-
-    // Rows entirely blank are skipped (and counted); anything with a value is validated, so a
-    // row missing both Item Type and Building is reported rather than vanishing.
-    const rows: { rowNum: number; cells: Record<string, string> }[] = [];
-    let skipped = 0;
-    ws.eachRow((row, rowNumber) => {
-      if (rowNumber === 1) return;
-      const cells: Record<string, string> = {};
-      headerMap.forEach((colNum, header) => {
-        const cell = row.getCell(colNum);
-        cells[header] = cellValueText(cell.value, cell.numFmt);
-      });
-      if (Object.values(cells).every((v) => v === "")) skipped++;
-      else rows.push({ rowNum: rowNumber, cells });
-    });
-    if (rows.length > MAX_IMPORT_ROWS) {
-      return { status: 400, jsonBody: { error: `Import at most ${MAX_IMPORT_ROWS} rows at a time` } };
-    }
+    const read = await readKeyImportFile(request);
+    if (!read.ok) return read.response;
+    const { file } = read;
 
     connection = await createRequestConnection(token);
-
-    // Load buildings for name→id lookup. The Keys FK references Buildings.BuildingID
-    // (not Id), so we must read that column or every insert violates FK_Keys_Buildings_BuildingID.
-    const buildings = await executeQuery(
-      connection,
-      `SELECT BuildingID, BuildingName FROM dbo.Buildings`,
-      [],
-    );
-    const buildingMap = new Map<string, number>(
-      buildings.map((b: any) => [String(b.BuildingName).toLowerCase().trim(), b.BuildingID as number]),
-    );
-
-    // Load tenancies for name→id lookup
-    const tenancies = await executeQuery(connection, `SELECT TenantId AS Id, LegalName AS Name FROM dbo.Tenants`, []);
-    const tenancyMap = new Map<string, number>(
-      tenancies.map((t: any) => [String(t.Name).toLowerCase().trim(), t.Id as number]),
-    );
-
-    const created: number[] = [];
-    const duplicatesSkipped: { keyNumber: string; buildingName: string }[] = [];
-    const errors: { row: number; reason: string }[] = [];
-
-    for (const { rowNum, cells: r } of rows) {
-      const buildingName = (r["Building"] ?? "").trim();
-      const keyNumber = (r["Key Number"] ?? "").trim();
-      const level = (r["Level"] ?? "").trim();
-      const description = (r["Description"] ?? "").trim();
-      const itemType = (r["Item Type"] ?? "key").trim().toLowerCase() || "key";
-
-      if (!buildingName || !keyNumber || !description) {
-        errors.push({ row: rowNum, reason: "Building, Key Number, and Description are required" });
-        continue;
-      }
-
-      if (!KEY_NUMBER_PATTERN.test(keyNumber)) {
-        errors.push({ row: rowNum, reason: `Key Number "${keyNumber}": ${KEY_NUMBER_RULE}` });
-        continue;
-      }
-
-      if (!(ITEM_TYPES as readonly string[]).includes(itemType)) {
-        errors.push({ row: rowNum, reason: `Item Type "${itemType}" must be one of: ${ITEM_TYPES.join(", ")}` });
-        continue;
-      }
-
-      const buildingId = buildingMap.get(buildingName.toLowerCase().trim());
-      if (!buildingId) {
-        errors.push({ row: rowNum, reason: `Building "${buildingName}" not found` });
-        continue;
-      }
-
-      const tenancyName = (r["Tenancy Name"] ?? "").trim();
-      const tenancyId = tenancyName ? (tenancyMap.get(tenancyName.toLowerCase().trim()) ?? null) : null;
-      if (tenancyName && tenancyId === null) {
-        errors.push({ row: rowNum, reason: `Tenancy "${tenancyName}" not found` });
-        continue;
-      }
-
-      const subType = (r["Sub Type"] ?? "").trim() || null;
-      const registration = (r["Registration"] ?? "standard").trim().toLowerCase() || "standard";
-      const storageLocation = (r["Storage Location"] ?? "").trim() || null;
-
-      if (!(REGISTRATIONS as readonly string[]).includes(registration)) {
-        errors.push({ row: rowNum, reason: `Registration "${registration}" must be one of: ${REGISTRATIONS.join(", ")}` });
-        continue;
-      }
-
-      if (subType) {
-        const allowedSubTypes = itemType === "code" ? CODE_SUB_TYPES : KEY_SUB_TYPES;
-        if (!(allowedSubTypes as readonly string[]).includes(subType)) {
-          errors.push({ row: rowNum, reason: `Sub Type "${subType}" is not valid for item type "${itemType}"` });
-          continue;
-        }
-      }
-
-      try {
-        await executeQuery(
-          connection,
-          `INSERT INTO dbo.Keys
-             (BuildingId, TenancyId, Level, KeyNumber, ItemType, SubType,
-              Registration, Description, StorageLocation,
-              CreatedById, CreatedByName)
-           VALUES
-             (@BuildingId, @TenancyId, @Level, @KeyNumber, @ItemType, @SubType,
-              @Registration, @Description, @StorageLocation,
-              @CreatedById, @CreatedByName)`,
-          [
-            { name: "BuildingId",      type: TYPES.Int,      value: buildingId },
-            { name: "TenancyId",       type: TYPES.Int,      value: tenancyId },
-            { name: "Level",           type: TYPES.NVarChar,  value: level },
-            { name: "KeyNumber",       type: TYPES.NVarChar,  value: keyNumber },
-            { name: "ItemType",        type: TYPES.NVarChar,  value: itemType },
-            { name: "SubType",         type: TYPES.NVarChar,  value: subType },
-            { name: "Registration",    type: TYPES.NVarChar,  value: registration },
-            { name: "Description",     type: TYPES.NVarChar,  value: description },
-            { name: "StorageLocation", type: TYPES.NVarChar,  value: storageLocation },
-            { name: "CreatedById",     type: TYPES.NVarChar,  value: caller.id },
-            { name: "CreatedByName",   type: TYPES.NVarChar,  value: caller.name },
-          ],
-        );
-        created.push(rowNum);
-      } catch (err: any) {
-        if (err.message?.includes("UQ_Keys_Building_KeyNumber")) {
-          duplicatesSkipped.push({ keyNumber, buildingName });
-        } else {
-          errors.push({ row: rowNum, reason: err.message });
-        }
-      }
-    }
+    const results = await analyseFile(connection, file.rows);
+    const outcome = await runKeyImport(connection, {
+      fileName: file.fileName,
+      sha256: file.sha256,
+      results,
+      includeRows: file.includeRows,
+      caller,
+    });
 
     return {
       status: 200,
-      jsonBody: { created: created.length, duplicatesSkipped, errors, skipped },
+      jsonBody: {
+        created: outcome.created,
+        duplicatesSkipped: outcome.duplicatesSkipped,
+        errors: outcome.errors,
+        skipped: file.blankSkipped,
+        importId: outcome.importId,
+        counts: countKeyRows(results),
+        skippedRows: outcome.skippedRows,
+      },
     };
   } catch (error: any) {
     context.error("bulkImportKeys failed:", error.message);

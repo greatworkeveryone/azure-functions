@@ -179,8 +179,8 @@ export const ACTION_ROLES = {
   },
   bulkCreateKeys: {
     gate: [A.ADMIN, A.DIRECTOR, A.FACILITIES_APPROVAL],
-    routes: ["bulkImportKeys"],
-    why: "Import keys from a spreadsheet (BULK_CREATE_ROLES, keys.ts).",
+    routes: ["bulkImportKeys", "previewKeyImport", "getKeyImports", "undoKeyImport", "redoKeyImport"],
+    why: "Import keys from a spreadsheet, preview it first, see the import history, undo an import and put it back (BULK_CREATE_ROLES, keys.ts).",
   },
   checkinKeys: {
     gate: CHECKIN_KEYS_ROLES,
