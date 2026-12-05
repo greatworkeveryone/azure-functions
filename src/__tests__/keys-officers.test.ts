@@ -346,6 +346,8 @@ describe("bulk import", () => {
   const routes: Array<[RegExp, unknown[]]> = [
     [/FROM dbo\.Buildings/, [{ BuildingID: 1, BuildingName: "Tower A" }]],
     [/FROM dbo\.Tenants/, []],
+    [/INSERT INTO dbo\.KeyImports/, [{ Id: 1 }]],
+    [/INSERT INTO dbo\.Keys\b/, [{ Id: 10 }]],
   ];
 
   it("refuses a file over 10 MB with a sentence, before reading it", async () => {

@@ -130,6 +130,8 @@ describe("bulkImportKeys", () => {
   const lookups = (sql: string) => {
     if (sql.includes("FROM dbo.Buildings")) return [{ BuildingID: 1, BuildingName: "Tower" }];
     if (sql.includes("FROM dbo.Tenants")) return [{ Id: 4, Name: "Acme Pty" }];
+    if (sql.includes("INSERT INTO dbo.KeyImports")) return [{ Id: 1 }];
+    if (sql.includes("INSERT INTO dbo.Keys\n") || sql.includes("INSERT INTO dbo.Keys ")) return [{ Id: 10 }];
     return [];
   };
   const inserts = (): unknown[][] => db.executeQuery.mock.calls.filter((c: unknown[]) => String(c[1]).includes("INSERT INTO dbo.Keys"));
