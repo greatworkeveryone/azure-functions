@@ -56,6 +56,7 @@ interface Imp { [field: string]: any }
 let state: { keys: K[]; items: Item[]; imports: Imp[]; version: number; nextKey: number; nextImport: number };
 let saved: string | null;
 let writes: string[];
+let beforeArchive: (() => void) | null = null;
 const fresh = () => {
   state = { keys: [], items: [], imports: [], version: 0, nextKey: 1, nextImport: 1 };
 };
@@ -75,8 +76,8 @@ function sql(text: string, params: { name: string; value: unknown }[] = []): unk
     return state.keys.filter((k) => ids.includes(k.BuildingId));
   }
   if (/^SELECT TOP 1 Id, ImportedAt.*FileSha256/.test(q)) {
-    const m = state.imports.filter((i) => i.FileSha256 === val(params, "Sha")).slice(-1);
-    return m;
+    return state.imports.filter((i) => i.FileSha256 === val(params, "Sha")).slice(-1)
+      .map((i) => ({ ...i, UndoneItems: state.items.filter((x) => x.ImportId === i.Id && x.UndoneAt !== null).length }));
   }
   if (/^INSERT INTO dbo\.KeyImports/.test(q)) {
     const imp = { Id: state.nextImport++, FileName: val(params, "FileName"), FileSha256: val(params, "Sha"), RowCnt: val(params, "RowTotal"), CreatedCount: 0, SkippedCount: 0, ErrorCount: 0, ImportedByName: val(params, "ByName"), ImportedAt: new Date(), UndoneAt: null, UndoneByName: null, UndoneCount: null, RedoneAt: null, RedoneByName: null };
@@ -87,7 +88,7 @@ function sql(text: string, params: { name: string; value: unknown }[] = []): unk
     const b = val(params, "BuildingId") as number;
     const n = String(val(params, "KeyNumber"));
     if (state.keys.some((k) => k.BuildingId === b && k.KeyNumber.toLowerCase() === n.toLowerCase())) {
-      throw new Error("Violation of UNIQUE KEY constraint 'UQ_Keys_Building_KeyNumber'.");
+      throw Object.assign(new Error("Violation of UNIQUE KEY constraint 'UQ_Keys_Building_KeyNumber'."), { number: 2627 });
     }
     const k: K = { Id: state.nextKey++, BuildingId: b, KeyNumber: n, IsDeleted: false, Status: "active", Version: 0, ImportId: val(params, "ImportId") as number, Checkouts: 0 };
     bump(k);
@@ -104,16 +105,23 @@ function sql(text: string, params: { name: string; value: unknown }[] = []): unk
     Object.assign(i, { CreatedCount: val(params, "Created"), SkippedCount: val(params, "Skipped"), ErrorCount: val(params, "Errors") });
     return [];
   }
-  if (/^SELECT TOP 200/.test(q)) return [...state.imports].reverse();
+  if (/^SELECT TOP 200/.test(q)) {
+    return [...state.imports].reverse().map((i) => ({
+      ...i,
+      LiveItems: state.items.filter((x) => x.ImportId === i.Id && x.UndoneAt === null).length,
+      UndoneItems: state.items.filter((x) => x.ImportId === i.Id && x.UndoneAt !== null).length,
+    }));
+  }
+  if (/^SELECT k\.Id FROM dbo\.Keys k WITH \(UPDLOCK/.test(q)) return []; // the lock: a no-op here
   if (/^SELECT UndoneAt, (RedoneAt, )?SYSUTCDATETIME/.test(q)) {
     const i = state.imports.find((x) => x.Id === val(params, "ImportId"));
     return i ? [{ UndoneAt: i.UndoneAt, RedoneAt: i.RedoneAt, Now: new Date() }] : [];
   }
   if (/^SELECT k\.Id AS KeyId/.test(q)) {
     const id = val(params, "ImportId");
-    const undoing = /Checkouts/.test(q);
+    const undoing = /i\.UndoneAt IS NULL/.test(q);
     return state.items
-      .filter((i) => i.ImportId === id && (undoing || i.UndoneAt !== null))
+      .filter((i) => i.ImportId === id && (undoing ? i.UndoneAt === null : i.UndoneAt !== null))
       .map((i) => {
         const k = state.keys.find((x) => x.Id === i.KeyId)!;
         const want = undoing ? i.VersionAtImport : i.UndoneVersion;
@@ -121,19 +129,40 @@ function sql(text: string, params: { name: string; value: unknown }[] = []): unk
       });
   }
   const ids = params.filter((p) => /^K\d+$/.test(p.name)).map((p) => p.value as number);
-  if (/^UPDATE dbo\.Keys SET IsDeleted = 1/.test(q)) {
-    for (const k of state.keys.filter((x) => ids.includes(x.Id) && !x.IsDeleted)) { k.IsDeleted = true; k.DeletedById = String(val(params, "ById")); bump(k); }
-    return [];
+  if (/^UPDATE k SET IsDeleted = 1/.test(q)) {
+    // The conditions are read from the statement text, so a test that removes one from the SQL fails.
+    beforeArchive?.();
+    const done: K[] = [];
+    for (const i of state.items.filter((x) => x.ImportId === val(params, "ImportId") && x.UndoneAt === null && ids.includes(x.KeyId))) {
+      const k = state.keys.find((x) => x.Id === i.KeyId)!;
+      if (k.IsDeleted) continue;
+      if (/k\.Status <> 'lost'/.test(q) && k.Status === "lost") continue;
+      if (/k\.Version = i\.VersionAtImport/.test(q) && k.Version !== i.VersionAtImport) continue;
+      if (/NOT EXISTS \(SELECT 1 FROM dbo\.KeyCheckouts/.test(q) && k.Checkouts > 0) continue;
+      k.IsDeleted = true; k.DeletedById = String(val(params, "ById")); bump(k); done.push(k);
+    }
+    return /OUTPUT inserted\.Id/.test(q) ? done.map((k) => ({ Id: k.Id })) : [];
   }
-  if (/^UPDATE i SET UndoneAt/.test(q)) {
+  if (/^UPDATE i SET UndoneAt = @Now/.test(q)) {
     for (const i of state.items.filter((x) => x.ImportId === val(params, "ImportId") && ids.includes(x.KeyId))) {
       i.UndoneAt = new Date();
       i.UndoneVersion = state.keys.find((k) => k.Id === i.KeyId)!.Version;
     }
     return [];
   }
-  if (/^UPDATE dbo\.Keys SET IsDeleted = 0/.test(q)) {
-    for (const k of state.keys.filter((x) => ids.includes(x.Id) && x.IsDeleted)) { k.IsDeleted = false; k.Status = "active"; bump(k); }
+  if (/^UPDATE k SET IsDeleted = 0/.test(q)) {
+    const done: K[] = [];
+    for (const i of state.items.filter((x) => x.ImportId === val(params, "ImportId") && x.UndoneAt !== null && ids.includes(x.KeyId))) {
+      const k = state.keys.find((x) => x.Id === i.KeyId)!;
+      if (!k.IsDeleted || k.Version !== i.UndoneVersion) continue;
+      k.IsDeleted = false; k.Status = "active"; bump(k); done.push(k);
+    }
+    return done.map((k) => ({ Id: k.Id }));
+  }
+  if (/^UPDATE i SET UndoneAt = NULL/.test(q)) {
+    for (const i of state.items.filter((x) => x.ImportId === val(params, "ImportId") && ids.includes(x.KeyId))) {
+      i.UndoneAt = null; i.UndoneVersion = null; i.VersionAtImport = state.keys.find((k) => k.Id === i.KeyId)!.Version;
+    }
     return [];
   }
   if (/^UPDATE dbo\.KeyImports SET UndoneAt/.test(q)) {
@@ -151,6 +180,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   fresh();
   writes = [];
+  beforeArchive = null;
   saved = null;
   auth.requireRole.mockResolvedValue(null);
   db.executeQuery.mockImplementation(async (_c: unknown, text: string, params: { name: string; value: unknown }[]) => sql(text, params));
@@ -292,6 +322,34 @@ describe("bulkImportKeys", () => {
     expect(state.imports).toEqual([]);
   });
 
+  it("a transaction-ending error (deadlock 1205) mid-file aborts the import with 500 instead of becoming a row error", async () => {
+    const real = db.executeQuery.getMockImplementation()!;
+    db.executeQuery.mockImplementation(async (c: unknown, text: string, p: any) => {
+      if (/^\s*INSERT INTO dbo\.Keys/.test(text) && p.find((x: any) => x.name === "KeyNumber").value === "A-2") {
+        throw Object.assign(new Error("Transaction was deadlocked and chosen as the deadlock victim."), { number: 1205 });
+      }
+      return real(c, text, p);
+    });
+    const res = await importKeys(await sheet([k("A-1"), k("A-2"), k("A-3")]), ctx);
+    expect(res.status).toBe(500);
+    expect(state.keys).toEqual([]);
+    expect(state.imports).toEqual([]);
+  });
+
+  it("an over-long key number or description is invalid in the preview and the import alike", async () => {
+    const long = (n: number) => "A".repeat(n);
+    const file = [k("OK-1"), k(long(51)), ["key", "Tower", "OK-2", "", long(201), ""], k(long(50)), ["key", "Tower", "OK-3", "", long(200), ""]];
+    const p = await preview(await sheet(file), ctx);
+    const status = p.jsonBody.rows.map((r: any) => r.status);
+    expect(status).toEqual(["new", "invalid", "invalid", "new", "new"]);
+    expect(p.jsonBody.rows[1].reason).toMatch(/Key Number is too long.*51.*50/);
+    expect(p.jsonBody.rows[2].reason).toMatch(/Description is too long.*201.*200/);
+    const i = await importKeys(await sheet(file), ctx);
+    expect(i.jsonBody.created).toBe(3);
+    expect(i.jsonBody.errors.map((e: any) => e.row)).toEqual([3, 4]);
+    expect(i.jsonBody.counts).toEqual(p.jsonBody.counts);
+  });
+
   it("a row that loses a race to the unique rule is reported and does not fail the import", async () => {
     const real = db.executeQuery.getMockImplementation()!;
     let raced = false;
@@ -381,7 +439,113 @@ describe("undoKeyImport and redoKeyImport", () => {
     await undo(json({ importId: 1 }), ctx);
     await redo(json({ importId: 1 }), ctx);
     expect((await redo(json({ importId: 1 }), ctx)).jsonBody.code).toBe("ALREADY_RESTORED");
+  });
+
+  it("an import can be undone again after it was put back, and put back again", async () => {
+    await imported();
+    await undo(json({ importId: 1 }), ctx);
+    await redo(json({ importId: 1 }), ctx);
+    expect(live()).toHaveLength(5);
+    const again = await undo(json({ importId: 1 }), ctx);
+    expect(again.jsonBody).toMatchObject({ ok: true, archived: 5, leftAlone: [] });
+    expect(live()).toEqual([]);
+    expect((await redo(json({ importId: 1 }), ctx)).jsonBody).toMatchObject({ restored: 5 });
+    expect(live()).toHaveLength(5);
+    const list = (await history({ headers: { get: () => null } } as unknown as HttpRequest, ctx)).jsonBody.imports[0];
+    expect([list.state, list.canUndo, list.canRedo]).toEqual(["restored", true, false]);
+  });
+
+  it("a later undo archives the keys the first one left alone once nothing blocks them, and still reports while something does", async () => {
+    const keys = await imported();
+    keys[0].Checkouts = 1;
+    keys[1].Checkouts = 1;
+    const first = await undo(json({ importId: 1 }), ctx);
+    expect(first.jsonBody.archived).toBe(3);
+    expect(first.jsonBody.leftAlone.map((l: any) => l.keyNumber)).toEqual(["U-1", "U-2"]);
+    const stillBlocked = await undo(json({ importId: 1 }), ctx);
+    expect(stillBlocked.status).toBe(200);
+    expect(stillBlocked.jsonBody.archived).toBe(0);
+    expect(stillBlocked.jsonBody.leftAlone).toHaveLength(2);
+    expect(state.imports[0].UndoneCount).toBe(3); // the empty undo did not overwrite the record
+    // The empty undo rolled back, which replaces the stand-in's objects: look the keys up again.
+    state.keys.filter((x) => x.Id <= 2).forEach((x) => { x.Checkouts = 0; }); // the test world lifts the block (a real checkout row never goes away)
+    const later = await undo(json({ importId: 1 }), ctx);
+    expect(later.jsonBody).toMatchObject({ archived: 2, leftAlone: [] });
+    expect(live()).toEqual([]);
+    expect(state.imports[0].UndoneCount).toBe(2);
     expect((await undo(json({ importId: 1 }), ctx)).status).toBe(409);
+  });
+
+  it("an undo that archives nothing writes nothing, does not mark the import undone, and says who was left alone", async () => {
+    const keys = await imported();
+    keys.forEach((x) => { x.Checkouts = 1; });
+    writes = [];
+    const res = await undo(json({ importId: 1 }), ctx);
+    expect(res.status).toBe(200);
+    expect(res.jsonBody.archived).toBe(0);
+    expect(res.jsonBody.leftAlone).toHaveLength(5);
+    expect(res.jsonBody.leftAlone[0]).toMatchObject({ reason: "checked_out", reasonText: expect.any(String) });
+    expect(state.imports[0].UndoneAt).toBeNull();
+    expect(writes).toEqual([]);
+    expect(state.items.every((i) => i.UndoneAt === null)).toBe(true);
+  });
+
+  it("a put-back that restores nothing writes nothing", async () => {
+    const keys = await imported();
+    await undo(json({ importId: 1 }), ctx);
+    keys.forEach((x) => bump(x));
+    writes = [];
+    const res = await redo(json({ importId: 1 }), ctx);
+    expect(res.jsonBody).toMatchObject({ ok: true, restored: 0 });
+    expect(res.jsonBody.leftAlone).toHaveLength(5);
+    expect(writes).toEqual([]);
+    expect(state.imports[0].RedoneAt).toBeNull();
+  });
+
+  it("every undo and put-back is logged with who, how many and how many were left alone", async () => {
+    await imported();
+    await undo(json({ importId: 1 }), ctx);
+    await redo(json({ importId: 1 }), ctx);
+    const lines = (ctx.log as jest.Mock).mock.calls.map((c) => String(c[0]));
+    expect(lines.some((l) => /undoKeyImport: import 1 by .*archived 5, left alone 0/.test(l))).toBe(true);
+    expect(lines.some((l) => /redoKeyImport: import 1 by .*restored 5, left alone 0/.test(l))).toBe(true);
+  });
+
+  it("undo locks the keys in a statement separate from the evidence read (review B1: the lock must come first)", async () => {
+    await imported();
+    await undo(json({ importId: 1 }), ctx);
+    const texts = db.executeQuery.mock.calls.map((c: unknown[]) => String(c[1]).replace(/\s+/g, " ").trim());
+    const lock = texts.findIndex((t: string) => /^SELECT k\.Id FROM dbo\.Keys k WITH \(UPDLOCK, ROWLOCK\)/.test(t));
+    const evidence = texts.findIndex((t: string) => /^SELECT k\.Id AS KeyId/.test(t));
+    expect(lock).toBeGreaterThan(-1);
+    expect(evidence).toBeGreaterThan(lock);
+    expect(texts[lock]).not.toMatch(/KeyCheckouts/);
+    expect(texts[evidence]).toMatch(/KeyCheckouts/);
+    expect(texts[evidence]).not.toMatch(/UPDLOCK/);
+  });
+
+  it("the archive statement carries the untouched conditions and its OUTPUT decides what was archived (B1)", async () => {
+    await imported();
+    await undo(json({ importId: 1 }), ctx);
+    const archive = writes.find((w) => /^UPDATE k SET IsDeleted = 1/.test(w))!;
+    expect(archive).toMatch(/OUTPUT inserted\.Id/);
+    expect(archive).toMatch(/k\.IsDeleted = 0/);
+    expect(archive).toMatch(/k\.Status <> 'lost'/);
+    expect(archive).toMatch(/k\.Version = i\.VersionAtImport/);
+    expect(archive).toMatch(/NOT EXISTS \(SELECT 1 FROM dbo\.KeyCheckouts kc WHERE kc\.KeyId = k\.Id\)/);
+    const restore = (await (async () => { await redo(json({ importId: 1 }), ctx); return writes.find((w) => /^UPDATE k SET IsDeleted = 0/.test(w))!; })());
+    expect(restore).toMatch(/OUTPUT inserted\.Id/);
+    expect(restore).toMatch(/k\.Version = i\.UndoneVersion/);
+  });
+
+  it("a key checked out after the evidence was read is not archived, and is reported as changed (B1 stand-in; the race itself needs SQL Server)", async () => {
+    const keys = await imported();
+    beforeArchive = () => { keys[2].Checkouts = 1; }; // a checkout lands between the evidence read and the archive
+    const res = await undo(json({ importId: 1 }), ctx);
+    expect(res.jsonBody.archived).toBe(4);
+    expect(res.jsonBody.leftAlone).toEqual([expect.objectContaining({ keyNumber: "U-3", reason: "changed" })]);
+    expect(keys[2].IsDeleted).toBe(false);
+    expect(state.imports[0].UndoneCount).toBe(4);
   });
 
   it("rejects a bad importId before touching the database", async () => {

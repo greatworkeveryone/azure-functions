@@ -19,8 +19,10 @@
 -- other table the app's service identity reaches these through its database-level roles.
 -- The handlers never DELETE from any of them.
 --
--- RUNBOOK: apply 207 before the build that serves previewKeyImport, getKeyImports, undoKeyImport,
--- redoKeyImport and the new bulkImportKeys; the new bulkImportKeys inserts into these tables.
+-- RUNBOOK: apply 207 BEFORE the backend build that serves previewKeyImport, getKeyImports,
+-- undoKeyImport, redoKeyImport and the new bulkImportKeys is deployed. Without it all five return
+-- 500 (bulkImportKeys fails at its first INSERT and rolls back, so nothing is written).
+-- getKeys and getKeyDetail do not read these tables; they need 206.
 
 IF OBJECT_ID(N'dbo.KeyImports', N'U') IS NULL
 BEGIN

@@ -19,7 +19,7 @@ const MAX_REASON = 500;
 // Body { batchId, expectedReturnAt, reason? }. Moves the due date of a handover
 // (dbo.KeyCheckoutBatches) later; every key of the handover that is still out moves
 // with it. Refused when no key of the handover is still out (409), when the new date
-// is not in the future (400) or is not later than the current due date (409: someone
+// is not in the future (400), is more than a year away (400) or is not later than the current due date (409: someone
 // else may have extended it first; the message says what it is now).
 //
 // One transaction, after locking the handover's keys in Id order (as checkinKeys does)
@@ -132,6 +132,11 @@ async function extend(
   }
   if (newDue.getTime() <= now.getTime()) {
     return refusal(400, "The new due date must be in the future.", "DATE_NOT_FUTURE");
+  }
+  const latest = new Date(now.getTime());
+  latest.setUTCFullYear(latest.getUTCFullYear() + 1);
+  if (newDue.getTime() > latest.getTime()) {
+    return refusal(400, `The new due date can be at most one year from today (${latest.toISOString().slice(0, 10)}).`, "DATE_TOO_FAR");
   }
   if (newDue.getTime() <= current.getTime()) {
     return refusal(

@@ -5,6 +5,7 @@
 
 import { TYPES, type Connection } from "tedious";
 import { beginTransaction, commitTransaction, executeQuery, type SqlParam } from "../db";
+import { isUniqueViolation } from "../sqlErrors";
 import { rollbackQuietly } from "../tenancyScheduleWrite";
 import {
   analyseKeyRows, rowsToCreate,
@@ -60,7 +61,8 @@ export interface PriorImport { importId: number; importedAt: string; importedByN
 export async function findPriorImport(connection: Connection, sha256: string): Promise<PriorImport | null> {
   const rows = await executeQuery(
     connection,
-    `SELECT TOP 1 Id, ImportedAt, ImportedByName, UndoneAt, RedoneAt
+    `SELECT TOP 1 Id, ImportedAt, ImportedByName,
+            (SELECT COUNT(*) FROM dbo.KeyImportItems i WHERE i.ImportId = KeyImports.Id AND i.UndoneAt IS NOT NULL) AS UndoneItems
      FROM dbo.KeyImports WHERE FileSha256 = @Sha ORDER BY ImportedAt DESC, Id DESC`,
     [{ name: "Sha", type: TYPES.Char, value: sha256 }],
   );
@@ -70,7 +72,7 @@ export async function findPriorImport(connection: Connection, sha256: string): P
     importId: r.Id,
     importedAt: toIso(r.ImportedAt),
     importedByName: r.ImportedByName,
-    undone: r.UndoneAt != null && r.RedoneAt == null,
+    undone: Number(r.UndoneItems) > 0,
   };
 }
 
@@ -156,12 +158,12 @@ export async function runKeyImport(
         );
         if (inserted.length === 0) throw new Error("The key was not created");
         outcome.created++;
-      } catch (err: any) {
-        if (String(err?.message).includes("UQ_Keys_Building_KeyNumber")) {
-          outcome.duplicatesSkipped.push({ keyNumber: c.keyNumber, buildingName: c.buildingName });
-        } else {
-          outcome.errors.push({ row: r.row, reason: err.message });
-        }
+      } catch (err: unknown) {
+        // Only a lost race to the unique rule is a result for the row (it ends just that statement).
+        // Anything else may have ended the whole transaction (a deadlock victim is rolled back by the
+        // server), so it fails the import as a whole instead of carrying on outside the transaction.
+        if (!isUniqueViolation(err)) throw err;
+        outcome.duplicatesSkipped.push({ keyNumber: c.keyNumber, buildingName: c.buildingName });
       }
     }
 
@@ -205,38 +207,52 @@ export interface KeyImportSummary {
   importedByName: string; importedAt: string;
   undoneAt: string | null; undoneByName: string | null; undoneCount: number | null;
   redoneAt: string | null; redoneByName: string | null;
-  /** "live": its keys are in Floorplan. "undone": archived by an undo. "restored": undone, then put back. */
+  /**
+   * "live": never undone. "undone": some keys archived by an undo are still archived. "restored": it was
+   * undone and none of its keys are waiting to be put back. undoneAt/redoneAt (and who and the count) are
+   * the LATEST undo and the LATEST put-back; every one is also written to the function log.
+   */
   state: "live" | "undone" | "restored";
+  /** Keys an undo archived that a put-back has not yet restored. */
+  archivedByUndo: number;
+  /** True while any key of the import has not been archived by an undo, so an undo may still find something to archive. */
   canUndo: boolean;
   canRedo: boolean;
 }
 
 export async function listKeyImports(connection: Connection): Promise<KeyImportSummary[]> {
+  // The state comes from the keys' own records, so it stays right after any number of undos and
+  // put-backs: UndoneItems are keys an undo archived that no put-back has restored; LiveItems are
+  // the rest (never undone, or put back), which an undo may archive again if they are untouched.
   const rows = await executeQuery(
     connection,
     `SELECT TOP 200 Id, FileName, [RowCount] AS RowCnt, CreatedCount, SkippedCount, ErrorCount, ImportedByName, ImportedAt,
-            UndoneAt, UndoneByName, UndoneCount, RedoneAt, RedoneByName
+            UndoneAt, UndoneByName, UndoneCount, RedoneAt, RedoneByName,
+            (SELECT COUNT(*) FROM dbo.KeyImportItems i WHERE i.ImportId = KeyImports.Id AND i.UndoneAt IS NULL) AS LiveItems,
+            (SELECT COUNT(*) FROM dbo.KeyImportItems i WHERE i.ImportId = KeyImports.Id AND i.UndoneAt IS NOT NULL) AS UndoneItems
      FROM dbo.KeyImports ORDER BY ImportedAt DESC, Id DESC`,
     [],
   );
   return rows.map((r: any): KeyImportSummary => {
     const undone = r.UndoneAt != null;
     const redone = r.RedoneAt != null;
+    const archivedByUndo = Number(r.UndoneItems) || 0;
     return {
       id: r.Id, fileName: r.FileName, rowCount: r.RowCnt, createdCount: r.CreatedCount, skippedCount: r.SkippedCount, errorCount: r.ErrorCount,
       importedByName: r.ImportedByName, importedAt: toIso(r.ImportedAt),
       undoneAt: undone ? toIso(r.UndoneAt) : null, undoneByName: r.UndoneByName ?? null, undoneCount: r.UndoneCount ?? null,
       redoneAt: redone ? toIso(r.RedoneAt) : null, redoneByName: r.RedoneByName ?? null,
-      state: !undone ? "live" : redone ? "restored" : "undone",
-      canUndo: !undone,
-      canRedo: undone && !redone,
+      state: !undone ? "live" : archivedByUndo > 0 ? "undone" : "restored",
+      archivedByUndo,
+      canUndo: (Number(r.LiveItems) || 0) > 0,
+      canRedo: archivedByUndo > 0,
     };
   });
 }
 
 // ── Undo and redo ────────────────────────────────────────────────────────────
 
-export type LeftAloneReason = "checked_out" | "lost" | "edited" | "archived";
+export type LeftAloneReason = "checked_out" | "lost" | "edited" | "archived" | "changed";
 export interface LeftAlone { keyId: number; keyNumber: string; buildingName: string; reason: LeftAloneReason; reasonText: string }
 
 const REASON_TEXT: Record<LeftAloneReason, string> = {
@@ -244,6 +260,7 @@ const REASON_TEXT: Record<LeftAloneReason, string> = {
   lost: "Reported lost.",
   checked_out: "Has been checked out.",
   edited: "Edited since it was imported.",
+  changed: "Changed while the undo was running.",
 };
 
 interface ItemRow { keyId: number; keyNumber: string; buildingName: string; archived: boolean; status: string; sameVersion: boolean; checkouts: number }
@@ -257,75 +274,128 @@ export function undoBlocker(k: Pick<ItemRow, "archived" | "status" | "sameVersio
   return null;
 }
 
+
 export type UndoResult =
   | { ok: true; archived: number; leftAlone: LeftAlone[] }
   | { ok: false; status: 404 | 409; code: string; error: string };
 
+const importParam = (importId: number): SqlParam => ({ name: "ImportId", type: TYPES.Int, value: importId });
+const isTrue = (v: unknown): boolean => v === true || v === 1;
+
+/**
+ * Locks the keys of an import (those whose item is still "live" for an undo, or "archived by undo" for a
+ * put-back) in Id order. This is deliberately a statement of its own, and the evidence is read by a LATER
+ * statement. Azure SQL runs READ_COMMITTED_SNAPSHOT: a statement reads unlocked tables as of the moment it
+ * STARTS, so a checkout that commits while the statement waits for a lock would be missed if the lock and
+ * the checkout count were one statement. Waiting for the lock first means the next statement starts after
+ * every earlier writer has committed. checkoutKeys does the same.
+ */
+async function lockImportKeys(connection: Connection, importId: number, archivedByUndo: boolean): Promise<void> {
+  const ITEM_STATE = archivedByUndo ? "NOT NULL" : "NULL";
+  await executeQuery(
+    connection,
+    `SELECT k.Id FROM dbo.Keys k WITH (UPDLOCK, ROWLOCK)
+     WHERE k.Id IN (SELECT KeyId FROM dbo.KeyImportItems WHERE ImportId = @ImportId AND UndoneAt IS ${ITEM_STATE})
+     ORDER BY k.Id`,
+    [importParam(importId)],
+  );
+}
+
+/**
+ * Undo archives the keys the import made that are exactly as the import left them. It may be run again:
+ * keys it left alone (and keys put back by redo) are candidates every time. An undo that archives nothing
+ * writes nothing and returns who was left alone and why.
+ */
 export async function undoImport(connection: Connection, importId: number, caller: Caller): Promise<UndoResult> {
   await beginTransaction(connection);
   try {
     const imp = await executeQuery(
       connection,
       `SELECT UndoneAt, SYSUTCDATETIME() AS Now FROM dbo.KeyImports WITH (UPDLOCK, ROWLOCK) WHERE Id = @ImportId`,
-      [{ name: "ImportId", type: TYPES.Int, value: importId }],
+      [importParam(importId)],
     );
     if (imp.length === 0) {
       await rollbackQuietly(connection);
       return { ok: false, status: 404, code: "IMPORT_NOT_FOUND", error: "Import not found" };
     }
-    if (imp[0].UndoneAt != null) {
-      await rollbackQuietly(connection);
-      return { ok: false, status: 409, code: "ALREADY_UNDONE", error: "This import has already been undone." };
-    }
     const now = { name: "Now", type: TYPES.DateTime2, value: imp[0].Now };
 
-    // Lock every key of the import, then judge each from its own evidence.
+    await lockImportKeys(connection, importId, false);
     const items = await executeQuery(
       connection,
       `SELECT k.Id AS KeyId, k.KeyNumber, b.BuildingName, k.IsDeleted, k.Status,
               CASE WHEN k.Version = i.VersionAtImport THEN 1 ELSE 0 END AS SameVersion,
               (SELECT COUNT(*) FROM dbo.KeyCheckouts kc WHERE kc.KeyId = k.Id) AS Checkouts
        FROM dbo.KeyImportItems i
-       JOIN dbo.Keys k WITH (UPDLOCK, ROWLOCK) ON k.Id = i.KeyId
+       JOIN dbo.Keys k ON k.Id = i.KeyId
        JOIN dbo.Buildings b ON b.BuildingID = k.BuildingId
-       WHERE i.ImportId = @ImportId
+       WHERE i.ImportId = @ImportId AND i.UndoneAt IS NULL
        ORDER BY k.Id`,
-      [{ name: "ImportId", type: TYPES.Int, value: importId }],
+      [importParam(importId)],
     );
+    if (items.length === 0) {
+      await rollbackQuietly(connection);
+      return { ok: false, status: 409, code: "ALREADY_UNDONE", error: "Every key of this import has already been undone." };
+    }
     const archivable: number[] = [];
     const leftAlone: LeftAlone[] = [];
+    const named = new Map<number, { keyNumber: string; buildingName: string }>();
     for (const r of items) {
       const row: ItemRow = {
         keyId: r.KeyId, keyNumber: String(r.KeyNumber), buildingName: String(r.BuildingName),
-        archived: r.IsDeleted === true || r.IsDeleted === 1, status: r.Status,
+        archived: isTrue(r.IsDeleted), status: r.Status,
         sameVersion: r.SameVersion === 1 || r.SameVersion === true, checkouts: Number(r.Checkouts) || 0,
       };
+      named.set(row.keyId, row);
       const why = undoBlocker(row);
       if (why) leftAlone.push({ keyId: row.keyId, keyNumber: row.keyNumber, buildingName: row.buildingName, reason: why, reasonText: REASON_TEXT[why] });
       else archivable.push(row.keyId);
     }
 
+    // The archive itself carries every "untouched" condition and reports what it really archived
+    // (OUTPUT), so it cannot archive a key the conditions no longer hold for, whatever happened since
+    // the evidence was read.
+    const archived: number[] = [];
     for (let i = 0; i < archivable.length; i += 200) {
-      const chunk = archivable.slice(i, i + 200);
-      const { list: PLACEHOLDERS, params } = inList("K", chunk);
-      // The same columns deleteKey sets. IsDeleted = 0 in the WHERE is belt and braces under the lock.
-      await executeQuery(
+      const { list: PLACEHOLDERS, params } = inList("K", archivable.slice(i, i + 200));
+      const done = await executeQuery(
         connection,
-        `UPDATE dbo.Keys
+        `UPDATE k
          SET IsDeleted = 1, DeletedAt = @Now, DeletedById = @ById, DeletedByName = @ByName
-         WHERE Id IN (${PLACEHOLDERS}) AND IsDeleted = 0`,
-        [...params, now, { name: "ById", type: TYPES.NVarChar, value: caller.id }, { name: "ByName", type: TYPES.NVarChar, value: caller.name }],
+         OUTPUT inserted.Id
+         FROM dbo.Keys k
+         JOIN dbo.KeyImportItems i ON i.KeyId = k.Id
+         WHERE i.ImportId = @ImportId AND i.UndoneAt IS NULL AND k.Id IN (${PLACEHOLDERS})
+           AND k.IsDeleted = 0 AND k.Status <> 'lost' AND k.Version = i.VersionAtImport
+           AND NOT EXISTS (SELECT 1 FROM dbo.KeyCheckouts kc WHERE kc.KeyId = k.Id)`,
+        [...params, now, importParam(importId),
+          { name: "ById", type: TYPES.NVarChar, value: caller.id }, { name: "ByName", type: TYPES.NVarChar, value: caller.name }],
       );
-      // Remember the Version the archive left, so redo restores only keys nobody has touched since.
+      archived.push(...done.map((d: any) => d.Id as number));
+    }
+    const got = new Set(archived);
+    for (const id of archivable) {
+      if (got.has(id)) continue;
+      const n = named.get(id)!;
+      leftAlone.push({ keyId: id, keyNumber: n.keyNumber, buildingName: n.buildingName, reason: "changed", reasonText: REASON_TEXT.changed });
+    }
+    if (archived.length === 0) {
+      await rollbackQuietly(connection); // nothing archived: nothing is marked undone
+      return { ok: true, archived: 0, leftAlone };
+    }
+
+    for (let i = 0; i < archived.length; i += 200) {
+      const { list: PLACEHOLDERS, params } = inList("K", archived.slice(i, i + 200));
+      // Remember the Version the archive left, so a put-back restores only keys nobody has touched since.
       await executeQuery(
         connection,
         `UPDATE i SET UndoneAt = @Now, UndoneVersion = k.Version
          FROM dbo.KeyImportItems i JOIN dbo.Keys k ON k.Id = i.KeyId
          WHERE i.ImportId = @ImportId AND i.KeyId IN (${PLACEHOLDERS})`,
-        [...params, now, { name: "ImportId", type: TYPES.Int, value: importId }],
+        [...params, now, importParam(importId)],
       );
     }
-
+    // The import row holds the latest undo; the function log (undoKeyImport) holds every one.
     await executeQuery(
       connection,
       `UPDATE dbo.KeyImports
@@ -335,12 +405,12 @@ export async function undoImport(connection: Connection, importId: number, calle
         now,
         { name: "ById", type: TYPES.NVarChar, value: caller.id },
         { name: "ByName", type: TYPES.NVarChar, value: caller.name },
-        { name: "Count", type: TYPES.Int, value: archivable.length },
-        { name: "ImportId", type: TYPES.Int, value: importId },
+        { name: "Count", type: TYPES.Int, value: archived.length },
+        importParam(importId),
       ],
     );
     await commitTransaction(connection);
-    return { ok: true, archived: archivable.length, leftAlone };
+    return { ok: true, archived: archived.length, leftAlone };
   } catch (error) {
     await rollbackQuietly(connection);
     throw error;
@@ -351,13 +421,19 @@ export type RedoResult =
   | { ok: true; restored: number; leftAlone: { keyId: number; keyNumber: string; buildingName: string; reasonText: string }[] }
   | { ok: false; status: 404 | 409; code: string; error: string };
 
+/**
+ * Puts back the keys an undo archived and nobody has touched since. A restored key becomes a candidate
+ * for a later undo again (its item is reset and its VersionAtImport re-recorded: it is exactly as the
+ * import made it, and that is what undo's evidence compares against). A put-back that restores nothing
+ * writes nothing.
+ */
 export async function redoImport(connection: Connection, importId: number, caller: Caller): Promise<RedoResult> {
   await beginTransaction(connection);
   try {
     const imp = await executeQuery(
       connection,
       `SELECT UndoneAt, RedoneAt, SYSUTCDATETIME() AS Now FROM dbo.KeyImports WITH (UPDLOCK, ROWLOCK) WHERE Id = @ImportId`,
-      [{ name: "ImportId", type: TYPES.Int, value: importId }],
+      [importParam(importId)],
     );
     if (imp.length === 0) {
       await rollbackQuietly(connection);
@@ -367,40 +443,67 @@ export async function redoImport(connection: Connection, importId: number, calle
       await rollbackQuietly(connection);
       return { ok: false, status: 409, code: "NOT_UNDONE", error: "This import has not been undone, so there is nothing to put back." };
     }
-    if (imp[0].RedoneAt != null) {
-      await rollbackQuietly(connection);
-      return { ok: false, status: 409, code: "ALREADY_RESTORED", error: "This import has already been put back." };
-    }
     const now = { name: "Now", type: TYPES.DateTime2, value: imp[0].Now };
 
-    // Only keys this import's undo archived (it recorded UndoneVersion for them), and only while
-    // they are still exactly as the undo left them.
+    await lockImportKeys(connection, importId, true);
     const items = await executeQuery(
       connection,
       `SELECT k.Id AS KeyId, k.KeyNumber, b.BuildingName, k.IsDeleted,
               CASE WHEN k.Version = i.UndoneVersion THEN 1 ELSE 0 END AS SameVersion
        FROM dbo.KeyImportItems i
-       JOIN dbo.Keys k WITH (UPDLOCK, ROWLOCK) ON k.Id = i.KeyId
+       JOIN dbo.Keys k ON k.Id = i.KeyId
        JOIN dbo.Buildings b ON b.BuildingID = k.BuildingId
        WHERE i.ImportId = @ImportId AND i.UndoneAt IS NOT NULL
        ORDER BY k.Id`,
-      [{ name: "ImportId", type: TYPES.Int, value: importId }],
+      [importParam(importId)],
     );
+    if (items.length === 0) {
+      await rollbackQuietly(connection);
+      return { ok: false, status: 409, code: "ALREADY_RESTORED", error: "Every key this import's undo archived has already been put back." };
+    }
     const restorable: number[] = [];
     const leftAlone: { keyId: number; keyNumber: string; buildingName: string; reasonText: string }[] = [];
+    const named = new Map<number, { keyId: number; keyNumber: string; buildingName: string }>();
     for (const r of items) {
-      const archived = r.IsDeleted === true || r.IsDeleted === 1;
+      const archived = isTrue(r.IsDeleted);
       const same = r.SameVersion === 1 || r.SameVersion === true;
       const info = { keyId: r.KeyId as number, keyNumber: String(r.KeyNumber), buildingName: String(r.BuildingName) };
+      named.set(info.keyId, info);
       if (archived && same) restorable.push(info.keyId);
       else leftAlone.push({ ...info, reasonText: archived ? "Changed since the undo." : "Already restored." });
     }
+    const restored: number[] = [];
     for (let i = 0; i < restorable.length; i += 200) {
       const { list: PLACEHOLDERS, params } = inList("K", restorable.slice(i, i + 200));
+      // Same shape as undo: the conditions live in the statement, and OUTPUT says what it restored.
+      const done = await executeQuery(
+        connection,
+        `UPDATE k SET IsDeleted = 0, Status = 'active'
+         OUTPUT inserted.Id
+         FROM dbo.Keys k
+         JOIN dbo.KeyImportItems i ON i.KeyId = k.Id
+         WHERE i.ImportId = @ImportId AND i.UndoneAt IS NOT NULL AND k.Id IN (${PLACEHOLDERS})
+           AND k.IsDeleted = 1 AND k.Version = i.UndoneVersion`,
+        [...params, importParam(importId)],
+      );
+      restored.push(...done.map((d: any) => d.Id as number));
+    }
+    const got = new Set(restored);
+    for (const id of restorable) {
+      if (!got.has(id)) leftAlone.push({ ...named.get(id)!, reasonText: "Changed while the put-back was running." });
+    }
+    if (restored.length === 0) {
+      await rollbackQuietly(connection);
+      return { ok: true, restored: 0, leftAlone };
+    }
+    for (let i = 0; i < restored.length; i += 200) {
+      const { list: PLACEHOLDERS, params } = inList("K", restored.slice(i, i + 200));
       await executeQuery(
         connection,
-        `UPDATE dbo.Keys SET IsDeleted = 0, Status = 'active' WHERE Id IN (${PLACEHOLDERS}) AND IsDeleted = 1`,
-        params,
+        `UPDATE i SET UndoneAt = NULL, UndoneVersion = NULL, VersionAtImport = k.Version
+         FROM dbo.KeyImportItems i JOIN dbo.Keys k ON k.Id = i.KeyId
+         WHERE i.ImportId = @ImportId AND i.KeyId IN (${PLACEHOLDERS})`,
+        [...params, importParam(importId)],
       );
     }
     await executeQuery(
@@ -410,11 +513,11 @@ export async function redoImport(connection: Connection, importId: number, calle
         now,
         { name: "ById", type: TYPES.NVarChar, value: caller.id },
         { name: "ByName", type: TYPES.NVarChar, value: caller.name },
-        { name: "ImportId", type: TYPES.Int, value: importId },
+        importParam(importId),
       ],
     );
     await commitTransaction(connection);
-    return { ok: true, restored: restorable.length, leftAlone };
+    return { ok: true, restored: restored.length, leftAlone };
   } catch (error) {
     await rollbackQuietly(connection);
     throw error;

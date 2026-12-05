@@ -170,6 +170,14 @@ describe("extendKeyCheckout", () => {
       untouched();
     });
 
+    it("400 DATE_TOO_FAR when the new date is more than a year from today, and 200 on the last day allowed", async () => {
+      const res = await call({ batchId: 4, expectedReturnAt: "2027-12-06" });
+      expect(res.status).toBe(400);
+      expect(res.jsonBody).toMatchObject({ code: "DATE_TOO_FAR", error: expect.stringContaining("one year") });
+      untouched();
+      expect((await call({ batchId: 4, expectedReturnAt: "2027-12-05" })).status).toBe(200);
+    });
+
     it("409 when the new date is not later than the current due date (a stale request)", async () => {
       world.batch!.ExpectedReturnAt = new Date("2026-12-20T00:00:00Z");
       const res = await call({ batchId: 4, expectedReturnAt: "2026-12-12" });
