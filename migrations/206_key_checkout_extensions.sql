@@ -5,6 +5,10 @@
 -- replaced, so every earlier due date survives the batch's ExpectedReturnAt moving on.
 -- The batch's own columns are untouched by this migration.
 --
+-- RUNBOOK: apply 206 BEFORE the backend build that reads dbo.KeyCheckoutExtensions is deployed.
+-- Without it these routes return 500 (invalid object name): getKeys and getKeyDetail (the whole
+-- Keys register and the key page) and extendKeyCheckout. Nothing is written by a failed request.
+--
 -- Additive and re-runnable: one new table and one index, each behind an existence
 -- guard. No existing table or value is touched. No GRANT: like every other table the
 -- app's service identity reaches it through its database-level read/write roles.

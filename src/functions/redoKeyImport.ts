@@ -11,8 +11,9 @@ import { redoImport } from "../keyImport/store";
 // ── POST /api/redoKeyImport ───────────────────────────────────────────────────
 // Body { importId }. Puts back exactly the keys undoKeyImport archived, and only those still as the undo
 // left them (their Version matches the one undo recorded); anything changed since stays as it is and is
-// listed in leftAlone. Refused (409) unless the import was undone and not already put back. Same roles as
-// bulkImportKeys.
+// listed in leftAlone. May be run again after a later undo. Refused (409) unless the import was undone and some
+// archived key is still waiting to be put back; a put-back that restores nothing writes nothing. Each one is
+// logged below. Same roles as bulkImportKeys.
 
 export async function redoKeyImport(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);

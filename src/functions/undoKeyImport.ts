@@ -12,8 +12,10 @@ import { undoImport } from "../keyImport/store";
 // Body { importId }. Archives (never deletes), through the columns deleteKey uses, every key the import
 // created that is exactly as the import left it: never checked out, not reported lost, not archived, and
 // its row Version (migration 139) unchanged since the import committed, which any edit changes. Keys that
-// fail that test stay exactly as they are and come back in leftAlone with the reason. One undo per import:
-// a second is refused (409). Same roles as bulkImportKeys.
+// fail that test stay exactly as they are and come back in leftAlone with the reason. May be run again:
+// keys left alone, or put back by redoKeyImport, are judged afresh. An undo that archives nothing writes
+// nothing (archived: 0 plus leftAlone); 409 only when every key was already archived by an earlier undo.
+// Each undo is logged below with who, how many, and how many were left alone. Same roles as bulkImportKeys.
 
 export async function undoKeyImport(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);

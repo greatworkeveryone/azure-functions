@@ -53,9 +53,9 @@ export interface KeyRowResult {
   create?: KeyToCreate;
 }
 
-/** Same building and the same number once spaces, hyphens, dots and case are removed. */
+/** Same building and the same number once spaces, hyphens, dots, underscores, slashes and case are removed. */
 export function looseKeyNumber(keyNumber: string): string {
-  return keyNumber.replace(/[\s.-]/g, "").toLowerCase();
+  return keyNumber.replace(/[\s._/-]/g, "").toLowerCase();
 }
 const exactKeyNumber = (keyNumber: string): string => keyNumber.trim().toLowerCase();
 
@@ -77,6 +77,13 @@ export function validateKeyRow({ rowNum, cells: r }: RawKeyRow, lookups: KeyLook
 
   if (!buildingName || !keyNumber || !description) return bad("Building, Key Number, and Description are required");
   if (!KEY_NUMBER_PATTERN.test(keyNumber)) return bad(`Key Number "${keyNumber}": ${KEY_NUMBER_RULE}`);
+  // The column sizes of dbo.Keys (migration 030), so the preview refuses what the database would truncate-fail.
+  for (const [label, value, max] of [
+    ["Key Number", keyNumber, 50], ["Level", level, 50], ["Description", description, 200],
+    ["Storage Location", (r["Storage Location"] ?? "").trim(), 200], ["Sub Type", (r["Sub Type"] ?? "").trim(), 50],
+  ] as const) {
+    if (value.length > max) return bad(`${label} is too long: ${value.length} characters, at most ${max}`);
+  }
   if (!(ITEM_TYPES as readonly string[]).includes(itemType)) {
     return bad(`Item Type "${itemType}" must be one of: ${ITEM_TYPES.join(", ")}`);
   }

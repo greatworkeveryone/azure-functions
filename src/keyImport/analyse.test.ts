@@ -15,10 +15,12 @@ const existing: ExistingKey[] = [
 const statusOf = (rows: RawKeyRow[]) => analyseKeyRows(rows, lookups, existing).map((r) => r.status);
 
 describe("looseKeyNumber", () => {
-  it("drops spaces, hyphens, dots and case, and nothing else", () => {
+  it("drops spaces, hyphens, dots, underscores, slashes and case, and nothing else", () => {
     expect(looseKeyNumber("EXT 001")).toBe("ext001");
     expect(looseKeyNumber("Ext.0-01")).toBe("ext001");
-    expect(looseKeyNumber("L2_01/A")).toBe("l2_01/a");
+    expect(looseKeyNumber("L2_01/A")).toBe("l201a");
+    expect(looseKeyNumber("A_1")).toBe(looseKeyNumber("A/1"));
+    expect(looseKeyNumber("A_1")).toBe(looseKeyNumber("A1"));
   });
 });
 
