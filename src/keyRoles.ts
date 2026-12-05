@@ -19,3 +19,8 @@ export const CHECKIN_KEYS_ROLES = [
   AppRole.FACILITIES,
   AppRole.FACILITIES_APPROVAL,
 ] as const;
+
+// Extending a checked-out key's due date is part of looking after the handover,
+// so it takes the same people as putting the keys back. Mirrored by the frontend
+// capability extendKeyCheckout (constants/roles.ts).
+export const EXTEND_KEY_CHECKOUT_ROLES = CHECKIN_KEYS_ROLES;

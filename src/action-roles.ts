@@ -33,7 +33,7 @@ import {
 import { MANAGE_DEFECTS_PERIODS_ROLES, MANAGE_SERVICE_SCHEDULES_ROLES, VIEW_FACILITIES_ROLES } from "./facilitiesRoles";
 import { ASK_FOR_DECISION_ROLES, COMPLETE_NEXT_STEP_ROLES, MANAGER_AND_ABOVE_ROLES, RESPOND_TO_DECISION_ROLES } from "./jobDecisions/roles";
 import { FLAG_ROLES } from "./jobTransitionGuard";
-import { CHECKIN_KEYS_ROLES, CHECKOUT_KEYS_ROLES } from "./keyRoles";
+import { CHECKIN_KEYS_ROLES, CHECKOUT_KEYS_ROLES, EXTEND_KEY_CHECKOUT_ROLES } from "./keyRoles";
 import { MANAGE_COVER_ROLES, VIEW_COVER_ROLES } from "./absenceCover/roles";
 
 export interface ActionRoles {
@@ -191,6 +191,11 @@ export const ACTION_ROLES = {
     gate: CHECKOUT_KEYS_ROLES,
     routes: ["checkoutKeys", "uploadKeySignature"],
     why: "Take keys out and keep the signature. Field officers do this (decision 1).",
+  },
+  extendKeyCheckout: {
+    gate: EXTEND_KEY_CHECKOUT_ROLES,
+    routes: ["extendKeyCheckout"],
+    why: "Move a checked-out key's due date later (same people as checkinKeys).",
   },
   commenceRentReview: {
     gate: TENANCY_DESK,
