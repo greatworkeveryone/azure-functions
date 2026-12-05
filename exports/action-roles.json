@@ -291,6 +291,12 @@
     "cfo",
     "director"
   ],
+  "extendKeyCheckout": [
+    "admin",
+    "director",
+    "facilities",
+    "facilities_manager"
+  ],
   "manageAbsenceCover": [
     "accounts_manager",
     "cfo",

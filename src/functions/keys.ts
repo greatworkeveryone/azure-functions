@@ -203,6 +203,7 @@ async function getKeys(
          cb.CheckedOutBy, cb.CheckedOutTo,
          cb.CheckedOutAt, cb.ExpectedReturnAt,
          cb.CheckOutPhotoBlobUrl, cb.Notes,
+         cb.ExtensionCount, cb.OriginalExpectedReturnAt,
          CASE WHEN cb.BatchId IS NOT NULL AND cb.ExpectedReturnAt < SYSUTCDATETIME()
            THEN 1 ELSE 0 END AS IsOverdue
        FROM dbo.Keys k
@@ -213,7 +214,10 @@ async function getKeys(
            kb.Id AS BatchId,
            kb.CheckedOutBy, kb.CheckedOutTo,
            kb.CheckedOutAt, kb.ExpectedReturnAt,
-           kb.CheckOutPhotoBlobUrl, kb.Notes
+           kb.CheckOutPhotoBlobUrl, kb.Notes,
+           (SELECT COUNT(*) FROM dbo.KeyCheckoutExtensions e WHERE e.BatchId = kb.Id) AS ExtensionCount,
+         (SELECT TOP 1 e.PreviousExpectedReturnAt FROM dbo.KeyCheckoutExtensions e
+           WHERE e.BatchId = kb.Id ORDER BY e.ExtendedAt, e.Id) AS OriginalExpectedReturnAt
          FROM dbo.KeyCheckouts kco
          JOIN dbo.KeyCheckoutBatches kb ON kb.Id = kco.BatchId
          WHERE kco.KeyId = k.Id AND kco.CheckedInAt IS NULL
@@ -256,6 +260,8 @@ async function getKeys(
               : null,
             notes: row.Notes ?? null,
             isOverdue: row.IsOverdue === 1,
+            extensionCount: (row.ExtensionCount as number) ?? 0,
+            originalExpectedReturnAt: row.OriginalExpectedReturnAt ?? null,
             checkouts: (checkoutsByBatch.get(batchId) ?? []).map((co) => ({
               id: co.Id,
               batchId: co.BatchId,
@@ -314,6 +320,9 @@ async function getKeyDetail(
       `SELECT DISTINCT
          kb.Id AS BatchId, kb.CheckedOutBy, kb.CheckedOutTo,
          kb.CheckedOutAt, kb.ExpectedReturnAt, kb.CheckOutPhotoBlobUrl, kb.Notes,
+         (SELECT COUNT(*) FROM dbo.KeyCheckoutExtensions e WHERE e.BatchId = kb.Id) AS ExtensionCount,
+         (SELECT TOP 1 e.PreviousExpectedReturnAt FROM dbo.KeyCheckoutExtensions e
+           WHERE e.BatchId = kb.Id ORDER BY e.ExtendedAt, e.Id) AS OriginalExpectedReturnAt,
          sig.BlobName AS SignatureBlobName,
          CASE WHEN EXISTS (
            SELECT 1 FROM dbo.KeyCheckouts kc2
@@ -359,6 +368,8 @@ async function getKeyDetail(
         ? keyPhotoReadSasUrl(row.SignatureBlobName as string, 4 * 60 * 60 * 1000)
         : null,
       isOverdue: row.IsOverdue === 1,
+      extensionCount: (row.ExtensionCount as number) ?? 0,
+      originalExpectedReturnAt: row.OriginalExpectedReturnAt ?? null,
       checkouts: (checkoutsByBatch.get(row.BatchId as number) ?? []).map((co) => ({
         id: co.Id,
         batchId: co.BatchId,
