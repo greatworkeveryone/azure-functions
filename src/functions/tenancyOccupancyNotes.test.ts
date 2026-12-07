@@ -344,6 +344,27 @@ describe("upsertOccupancy", () => {
     expect(res.status).toBe(200);
   });
 
+  it("CreateOnly: two concurrent adds of one empty suite: the loser of the unique index answers 409 occupancy_exists, not 500", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(Object.assign(new Error("Cannot insert duplicate key row"), { number: 2601 }));
+    const res = await handlers.upsertOccupancy(makeRequest({ ...validBody, CreateOnly: true }), ctx);
+    expect(res.status).toBe(409);
+    expect((res.jsonBody as { code: string }).code).toBe("occupancy_exists");
+    expect(db.rollbackTransaction).toHaveBeenCalled();
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+  });
+
+  it("without CreateOnly a unique-index failure on the insert is still a 500", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(Object.assign(new Error("Cannot insert duplicate key row"), { number: 2601 }));
+    const res = await handlers.upsertOccupancy(makeRequest(validBody), ctx);
+    expect(res.status).toBe(500);
+  });
+
   it("rolls back the transaction when the INSERT throws", async () => {
     db.executeQuery
       .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
@@ -428,6 +449,36 @@ describe("upsertOccupancy", () => {
     const order = (fn: jest.Mock) => fn.mock.invocationCallOrder[0];
     expect(order(ledger.record)).toBeLessThan(order(db.commitTransaction));
     expect(cache.invalidateTenantAndBuilding).toHaveBeenCalledWith(2, 5);
+  });
+
+  // DF-1: Add areas sends CreateOnly on every row. A suite another tenancy holds still gets the held answer,
+  // so the "Move from" step stays reachable; only an explicit, matching Reassign moves it.
+  it("CreateOnly on a suite another tenancy holds answers held (with the holder), not occupancy_exists, and writes nothing", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([heldByOther]);
+    const res = await handlers.upsertOccupancy(makeRequest({ ...validBody, CreateOnly: true }), ctx);
+    expect(res.status).toBe(409);
+    const body = res.jsonBody as { code?: string; heldBy: { tenantId: number } };
+    expect(body.heldBy.tenantId).toBe(2);
+    expect(body.code).not.toBe("occupancy_exists");
+    expect(sqlCalls().some((sql) => sql.includes("UPDATE dbo.TenantOccupancies"))).toBe(false);
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+  });
+
+  it("CreateOnly with a matching Reassign still moves the suite from its holder", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([heldByOther])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(storedOcc);
+    const res = await handlers.upsertOccupancy(
+      makeRequest({ ...validBody, CreateOnly: true, Reassign: { FromTenantId: 2, Reason: "Surrendered to Acme from 1 Oct" } }),
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(ledger.record).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a reassign that names a different holder", async () => {

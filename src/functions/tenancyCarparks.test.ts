@@ -307,7 +307,7 @@ describe("upsertCarpark", () => {
     };
     // lock by id → found, identifier clash → none, read before, UPDATE, read after
     db.executeQuery
-      .mockResolvedValueOnce([{ CarparkId: VALID_CARPARK_ID }])
+      .mockResolvedValueOnce([{ CarparkId: VALID_CARPARK_ID, Version: Buffer.from("0000000000000a01", "hex") }])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([existing])
       .mockResolvedValueOnce([])
@@ -325,7 +325,7 @@ describe("upsertCarpark", () => {
           UpdatedAt: new Date("2026-01-02"),
         },
       ]);
-    const res = await handlers.upsertCarpark(makeRequest(validCarparkBody({ RentPerAnnum: 1500 })), ctx);
+    const res = await handlers.upsertCarpark(makeRequest(validCarparkBody({ RentPerAnnum: 1500, rowVersion: "0000000000000a01" })), ctx);
     expect(res.status).toBe(200);
     const updateCall = db.executeQuery.mock.calls.find(
       ([, sql]: [unknown, string]) => sql.includes("UPDATE dbo.Carparks"),

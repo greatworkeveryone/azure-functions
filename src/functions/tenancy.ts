@@ -109,6 +109,7 @@ import {
   scheduleWriteResponse,
   withNextReviewDate,
 } from "../tenancyScheduleWrite";
+import { isUniqueViolation } from "../sqlErrors";
 import { exemptionDelete, exemptionEdit, readExemptionRemovalReason } from "../ratchetExemptionEdit";
 import { selectWithLeaseOptions } from "../leaseOptionColumns";
 import { concludeLeaseEscalations } from "../leaseEvents/escalations";
@@ -1938,7 +1939,10 @@ async function upsertOccupancy(
         await rollbackQuietly(connection);
         return occupancyArchivedResponse(archivedRow, Level, Area);
       }
-      if (createOnly && (byId || atCell)) {
+      // A suite held by ANOTHER tenancy is not "already on the register" for this tenant: it falls through to
+      // the held answer below, so "Move from" stays reachable and only a matching Reassign moves it.
+      const heldElsewhere = [byId, atCell].some((r) => r && (r.TenantId as number) !== TenantId);
+      if (createOnly && (byId || atCell) && !heldElsewhere) {
         await rollbackQuietly(connection);
         return {
           status: 409,
@@ -2085,6 +2089,17 @@ async function upsertOccupancy(
       await commitTransaction(connection);
     } catch (err) {
       await rollbackQuietly(connection);
+      // Two concurrent adds of one empty suite: the unique index refuses the second. Same answer as
+      // a suite that was already there, never a 500 (DF-1).
+      if (createOnly && isUniqueViolation(err)) {
+        return {
+          status: 409,
+          jsonBody: {
+            code: "occupancy_exists",
+            error: `${Level} · ${Area} is already on the register, so it was left as it is.`,
+          },
+        };
+      }
       throw err;
     }
 
@@ -2809,6 +2824,8 @@ interface CarparkApi {
   createdAt: string;
   identifier: string;
   rentPerAnnum?: number;
+  /** Hex of Carparks.Version (migration 209): an edit sends it back, a mismatch is a 409. */
+  rowVersion: string;
   tenantId?: number;
   type: string;
   updatedAt: string;
@@ -2817,7 +2834,7 @@ interface CarparkApi {
 const CARPARK_COLUMNS = `
   CarparkId, BuildingId, Type, Identifier,
   AllocationKind, TenantId, RentPerAnnum, Comments,
-  CreatedAt, UpdatedAt, ArchivedAt, ArchivedBy, ArchiveReason
+  CreatedAt, UpdatedAt, ArchivedAt, ArchivedBy, ArchiveReason, Version
 `;
 
 // D10: archived bays leave the list and the summary unless asked for.
@@ -2858,6 +2875,7 @@ function carparkRowToApi(row: SqlRow): CarparkApi {
     createdAt: toIso(row.CreatedAt),
     identifier: row.Identifier as string,
     rentPerAnnum: asNum(row.RentPerAnnum),
+    rowVersion: rowVersionHex(row.Version),
     tenantId: asNum(row.TenantId),
     type: row.Type as string,
     updatedAt: toIso(row.UpdatedAt),
@@ -2938,6 +2956,22 @@ function parseCarparkPayload(
   };
 }
 
+/** Thrown when an edit was made from a bay that someone else has changed since (rule 6). Carries the current bay. */
+class CarparkVersionRequiredError extends Error {}
+
+class CarparkStaleError extends Error {
+  readonly current: CarparkApi;
+  constructor(current: CarparkApi) {
+    super("Someone else changed this bay while you were editing, so your change was not saved.");
+    this.current = current;
+  }
+}
+
+const CARPARK_ROW_VERSION_RE = /^[0-9a-f]{16}$/i;
+
+/** Largest bulk add. Above it nothing is written; the modal mirrors this cap (DF-2). */
+const CARPARK_BULK_MAX_ROWS = 200;
+
 /** Thrown when a bay's identifier is already used by another bay in the building (archived or not). */
 class CarparkIdentifierTakenError extends Error {
   readonly existingIdentifier: string;
@@ -2992,6 +3026,7 @@ async function createCarparkRow(
   connection: Connection,
   actor: ledger.LedgerActor,
   v: CarparkUpsertRow,
+  correlationId?: string,
 ): Promise<CarparkApi> {
   const clash = await findCarparkByIdentifier(connection, v, null);
   if (clash) throw new CarparkIdentifierTakenError(clash.Identifier as string, !!clash.ArchivedAt);
@@ -3013,6 +3048,7 @@ async function createCarparkRow(
     actor,
     after: stored,
     buildingId: v.BuildingId,
+    correlationId,
     subject: { id: v.CarparkId, type: "carpark" },
     tenantId: stored.tenantId ?? undefined,
   });
@@ -3028,12 +3064,13 @@ async function upsertCarparkRow(
   connection: Connection,
   actor: ledger.LedgerActor,
   v: CarparkUpsertRow,
+  readVersion: string,
 ): Promise<CarparkApi> {
   await beginTransaction(connection);
   try {
     const locked = await executeQuery(
       connection,
-      `SELECT ArchivedAt FROM dbo.Carparks WITH (UPDLOCK, HOLDLOCK) WHERE CarparkId = @Id`,
+      `SELECT ArchivedAt, Version FROM dbo.Carparks WITH (UPDLOCK, HOLDLOCK) WHERE CarparkId = @Id`,
       [{ name: "Id", type: TYPES.NVarChar, value: v.CarparkId }],
     );
     let result: CarparkApi;
@@ -3041,6 +3078,11 @@ async function upsertCarparkRow(
       result = await createCarparkRow(connection, actor, v);
     } else {
       if (locked[0].ArchivedAt) throw new CarparkArchivedError(v.Identifier);
+      if (!CARPARK_ROW_VERSION_RE.test(readVersion)) throw new CarparkVersionRequiredError();
+      // Rule 6: an edit carries the version it was read with; the last save no longer wins.
+      if (rowVersionHex(locked[0].Version) !== readVersion) {
+        throw new CarparkStaleError((await readCarpark(connection, v.CarparkId)) as CarparkApi);
+      }
       const clash = await findCarparkByIdentifier(connection, v, v.CarparkId);
       if (clash) throw new CarparkIdentifierTakenError(clash.Identifier as string, !!clash.ArchivedAt);
       const before = (await readCarpark(connection, v.CarparkId)) as CarparkApi;
@@ -3134,12 +3176,24 @@ async function upsertCarpark(
       return { status: 400, jsonBody: { error: parsed.error } };
     }
 
+    const rawVersion = body?.rowVersion;
+    const readVersion = typeof rawVersion === "string" ? rawVersion.trim().toLowerCase() : "";
+
     connection = await createRequestConnection(token);
     const actor = await resolveLedgerActor(request, connection);
     if (!actor) return unauthorizedResponse();
-    const carpark = await upsertCarparkRow(connection, actor, parsed.value);
+    const carpark = await upsertCarparkRow(connection, actor, parsed.value, readVersion);
     return { status: 200, jsonBody: { carpark } };
   } catch (error: any) {
+    if (error instanceof CarparkVersionRequiredError) {
+      return {
+        status: 400,
+        jsonBody: { code: "ROW_VERSION_REQUIRED", error: "rowVersion required: send back the one the bay was read with" },
+      };
+    }
+    if (error instanceof CarparkStaleError) {
+      return { status: 409, jsonBody: { code: "CARPARK_STALE", currentState: error.current, error: error.message } };
+    }
     if (error instanceof CarparkArchivedError) {
       return { status: 409, jsonBody: { code: "CARPARK_ARCHIVED", error: error.message } };
     }
@@ -3192,10 +3246,23 @@ async function upsertCarparksBulk(
       };
     }
 
+    if (rows.length > CARPARK_BULK_MAX_ROWS) {
+      return {
+        status: 400,
+        jsonBody: {
+          code: "CARPARK_BATCH_TOO_LARGE",
+          error: `Add at most ${CARPARK_BULK_MAX_ROWS} bays at a time. You sent ${rows.length}; nothing was added.`,
+          max: CARPARK_BULK_MAX_ROWS,
+        },
+      };
+    }
+
     connection = await createRequestConnection(token);
     const actor = await resolveLedgerActor(request, connection);
     if (!actor) return unauthorizedResponse();
 
+    // One id for the whole batch, so the ledger reads it back as one act.
+    const correlationId = ledger.newCorrelationId();
     const results: CarparkBulkResult[] = [];
     const seen = new Set<string>();
     await beginTransaction(connection);
@@ -3220,7 +3287,7 @@ async function upsertCarparksBulk(
         }
         seen.add(key);
         try {
-          results.push({ ok: true, carpark: await createCarparkRow(connection, actor, v) });
+          results.push({ ok: true, carpark: await createCarparkRow(connection, actor, v, correlationId) });
         } catch (err) {
           if (!(err instanceof CarparkIdentifierTakenError)) throw err;
           results.push({
