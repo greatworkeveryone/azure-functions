@@ -288,6 +288,62 @@ describe("upsertOccupancy", () => {
     expect(db.commitTransaction).toHaveBeenCalled();
   });
 
+  // ── DL3: a paste (or any payload without Notes) must not wipe a suite ──────
+
+  const paramOf = (sqlPart: string, name: string) => {
+    const call = db.executeQuery.mock.calls.find(([, sql]: [unknown, string]) => sql.includes(sqlPart));
+    return (call?.[2] as Array<{ name: string; value: unknown }> | undefined)?.find((p) => p.name === name)?.value;
+  };
+  const storedRow = { Area: "A1", BuildingId: 5, Level: "G", OccupancyId: "existing-occ-id", SizeSqm: 120, TenantId: 1 };
+  const existingCell = { OccupancyId: "existing-occ-id", Notes: "corner suite, keys at desk", SizeSqm: 120, TenantId: 1 };
+
+  it("keeps the stored notes when the payload does not carry Notes", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([existingCell])
+      .mockResolvedValue([storedRow]);
+    const { Notes: _omit, ...noNotes } = validBody;
+    const res = await handlers.upsertOccupancy(makeRequest(noNotes), ctx);
+    expect(res.status).toBe(200);
+    expect(paramOf("UPDATE dbo.TenantOccupancies", "Notes")).toBe("corner suite, keys at desk");
+    const snapshot = JSON.parse(paramOf("INSERT INTO dbo.TenantOccupancyHistory", "Snapshot") as string);
+    expect(snapshot.Notes).toBe("corner suite, keys at desk");
+  });
+
+  it("clears the notes only when the caller sends an empty Notes on purpose", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([existingCell])
+      .mockResolvedValue([storedRow]);
+    const res = await handlers.upsertOccupancy(makeRequest({ ...validBody, Notes: "" }), ctx);
+    expect(res.status).toBe(200);
+    expect(paramOf("UPDATE dbo.TenantOccupancies", "Notes")).toBeNull();
+  });
+
+  it("CreateOnly: a suite already on the register keeps its area and notes, and nothing is written", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([existingCell]);
+    const { Notes: _omit, ...pasted } = validBody;
+    const res = await handlers.upsertOccupancy(makeRequest({ ...pasted, CreateOnly: true, SizeSqm: 0 }), ctx);
+    expect(res.status).toBe(409);
+    expect((res.jsonBody as { code: string }).code).toBe("occupancy_exists");
+    expect(sqlCalls().some((sql) => sql.includes("UPDATE dbo.TenantOccupancies"))).toBe(false);
+    expect(sqlCalls().some((sql) => sql.includes("TenantOccupancyHistory"))).toBe(false);
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+    expect(db.rollbackTransaction).toHaveBeenCalled();
+  });
+
+  it("CreateOnly: a new suite is still inserted", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([storedRow]);
+    const res = await handlers.upsertOccupancy(makeRequest({ ...validBody, CreateOnly: true }), ctx);
+    expect(sqlCalls().some((sql) => sql.includes("INSERT INTO dbo.TenantOccupancies"))).toBe(true);
+    expect(res.status).toBe(200);
+  });
+
   it("rolls back the transaction when the INSERT throws", async () => {
     db.executeQuery
       .mockResolvedValueOnce([{ RentPerAnnum: 50000 }])
