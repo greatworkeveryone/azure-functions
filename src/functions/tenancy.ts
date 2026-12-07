@@ -2918,98 +2918,142 @@ function parseCarparkPayload(
   };
 }
 
-async function upsertCarparkRow(
-  connection: Connection,
-  v: CarparkUpsertRow,
-): Promise<CarparkApi> {
-  // Look up by either the client CarparkId OR the unique (BuildingId,
-  // Identifier) — mirrors the upsertOccupancy pattern so re-imports with a
-  // fresh client UUID find the existing bay rather than collide on the index.
-  const existing = await executeQuery(
+/** Thrown when a bay's identifier is already used by another bay in the building (archived or not). */
+class CarparkIdentifierTakenError extends Error {
+  readonly existingIdentifier: string;
+  readonly archived: boolean;
+  constructor(existingIdentifier: string, archived: boolean) {
+    super(
+      archived
+        ? `Bay ${existingIdentifier} already exists and is archived. Restore it from Show archived instead.`
+        : `Bay ${existingIdentifier} already exists. Edit that bay instead.`,
+    );
+    this.existingIdentifier = existingIdentifier;
+    this.archived = archived;
+  }
+}
+
+const carparkParams = (v: CarparkUpsertRow, id: string): SqlParam[] => [
+  { name: "Id", type: TYPES.NVarChar, value: id },
+  { name: "BuildingId", type: TYPES.Int, value: v.BuildingId },
+  { name: "Type", type: TYPES.NVarChar, value: v.Type },
+  { name: "Identifier", type: TYPES.NVarChar, value: v.Identifier },
+  { name: "AllocationKind", type: TYPES.NVarChar, value: v.AllocationKind },
+  { name: "TenantId", type: TYPES.Int, value: v.TenantId },
+  { name: "RentPerAnnum", type: TYPES.Decimal, value: v.RentPerAnnum, options: DECIMAL_OPTS.RentPerAnnum },
+  { name: "Comments", type: TYPES.NVarChar, value: v.Comments },
+];
+
+async function readCarpark(connection: Connection, id: string): Promise<CarparkApi | null> {
+  const rows = await executeQuery(connection, `SELECT ${CARPARK_COLUMNS} FROM dbo.Carparks WHERE CarparkId = @Id`, [
+    { name: "Id", type: TYPES.NVarChar, value: id },
+  ]);
+  return rows[0] ? carparkRowToApi(rows[0]) : null;
+}
+
+/** The bay already using this identifier in the building, other than `exceptId`, read under lock. */
+async function findCarparkByIdentifier(connection: Connection, v: CarparkUpsertRow, exceptId: string | null) {
+  const rows = await executeQuery(
     connection,
-    `SELECT TOP 1 CarparkId, ArchivedAt
-     FROM dbo.Carparks
-     WHERE CarparkId = @Id
-        OR (BuildingId = @BuildingId AND Identifier = @Identifier)
-     ORDER BY CASE WHEN CarparkId = @Id THEN 0 ELSE 1 END`,
+    `SELECT TOP 1 CarparkId, Identifier, ArchivedAt
+     FROM dbo.Carparks WITH (UPDLOCK, HOLDLOCK)
+     WHERE BuildingId = @BuildingId AND Identifier = @Identifier AND (@Except IS NULL OR CarparkId <> @Except)`,
     [
-      { name: "Id", type: TYPES.NVarChar, value: v.CarparkId },
       { name: "BuildingId", type: TYPES.Int, value: v.BuildingId },
       { name: "Identifier", type: TYPES.NVarChar, value: v.Identifier },
+      { name: "Except", type: TYPES.NVarChar, value: exceptId },
     ],
   );
-  if (existing[0]?.ArchivedAt) throw new CarparkArchivedError(v.Identifier);
-  const effectiveId =
-    existing.length > 0 ? (existing[0].CarparkId as string) : v.CarparkId;
+  return rows[0] ?? null;
+}
 
-  if (existing.length === 0) {
-    await executeQuery(
-      connection,
-      `INSERT INTO dbo.Carparks (
-          CarparkId, BuildingId, Type, Identifier,
-          AllocationKind, TenantId, RentPerAnnum, Comments
-       )
-       VALUES (@Id, @BuildingId, @Type, @Identifier,
-               @AllocationKind, @TenantId, @RentPerAnnum, @Comments)`,
-      [
-        { name: "Id", type: TYPES.NVarChar, value: effectiveId },
-        { name: "BuildingId", type: TYPES.Int, value: v.BuildingId },
-        { name: "Type", type: TYPES.NVarChar, value: v.Type },
-        { name: "Identifier", type: TYPES.NVarChar, value: v.Identifier },
-        {
-          name: "AllocationKind",
-          type: TYPES.NVarChar,
-          value: v.AllocationKind,
-        },
-        { name: "TenantId", type: TYPES.Int, value: v.TenantId },
-        {
-          name: "RentPerAnnum",
-          type: TYPES.Decimal,
-          value: v.RentPerAnnum,
-          options: DECIMAL_OPTS.RentPerAnnum,
-        },
-        { name: "Comments", type: TYPES.NVarChar, value: v.Comments },
-      ],
-    );
-  } else {
-    await executeQuery(
-      connection,
-      `UPDATE dbo.Carparks SET
-          Type = @Type,
-          Identifier = @Identifier,
-          AllocationKind = @AllocationKind,
-          TenantId = @TenantId,
-          RentPerAnnum = @RentPerAnnum,
-          Comments = @Comments,
-          UpdatedAt = SYSUTCDATETIME()
-       WHERE CarparkId = @Id`,
-      [
-        { name: "Id", type: TYPES.NVarChar, value: effectiveId },
-        { name: "Type", type: TYPES.NVarChar, value: v.Type },
-        { name: "Identifier", type: TYPES.NVarChar, value: v.Identifier },
-        {
-          name: "AllocationKind",
-          type: TYPES.NVarChar,
-          value: v.AllocationKind,
-        },
-        { name: "TenantId", type: TYPES.Int, value: v.TenantId },
-        {
-          name: "RentPerAnnum",
-          type: TYPES.Decimal,
-          value: v.RentPerAnnum,
-          options: DECIMAL_OPTS.RentPerAnnum,
-        },
-        { name: "Comments", type: TYPES.NVarChar, value: v.Comments },
-      ],
-    );
-  }
-
-  const stored = await executeQuery(
+/** Adds a bay inside the caller's transaction and ledgers carpark.create. Never touches an existing bay. */
+async function createCarparkRow(
+  connection: Connection,
+  actor: ledger.LedgerActor,
+  v: CarparkUpsertRow,
+): Promise<CarparkApi> {
+  const clash = await findCarparkByIdentifier(connection, v, null);
+  if (clash) throw new CarparkIdentifierTakenError(clash.Identifier as string, !!clash.ArchivedAt);
+  const sameId = await readCarpark(connection, v.CarparkId);
+  if (sameId) throw new CarparkIdentifierTakenError(sameId.identifier, !!sameId.archivedAt);
+  await executeQuery(
     connection,
-    `SELECT ${CARPARK_COLUMNS} FROM dbo.Carparks WHERE CarparkId = @Id`,
-    [{ name: "Id", type: TYPES.NVarChar, value: effectiveId }],
+    `INSERT INTO dbo.Carparks (
+        CarparkId, BuildingId, Type, Identifier,
+        AllocationKind, TenantId, RentPerAnnum, Comments
+     )
+     VALUES (@Id, @BuildingId, @Type, @Identifier,
+             @AllocationKind, @TenantId, @RentPerAnnum, @Comments)`,
+    carparkParams(v, v.CarparkId),
   );
-  return carparkRowToApi(stored[0]);
+  const stored = (await readCarpark(connection, v.CarparkId)) as CarparkApi;
+  await ledger.record(connection, {
+    action: "carpark.create",
+    actor,
+    after: stored,
+    buildingId: v.BuildingId,
+    subject: { id: v.CarparkId, type: "carpark" },
+    tenantId: stored.tenantId ?? undefined,
+  });
+  return stored;
+}
+
+/**
+ * The single-bay route: matches by CarparkId only. A known id is edited (ledgered with
+ * before and after); an unknown id adds a bay. An identifier already used by another
+ * bay is a CarparkIdentifierTakenError (409), never a silent update of that bay.
+ */
+async function upsertCarparkRow(
+  connection: Connection,
+  actor: ledger.LedgerActor,
+  v: CarparkUpsertRow,
+): Promise<CarparkApi> {
+  await beginTransaction(connection);
+  try {
+    const locked = await executeQuery(
+      connection,
+      `SELECT ArchivedAt FROM dbo.Carparks WITH (UPDLOCK, HOLDLOCK) WHERE CarparkId = @Id`,
+      [{ name: "Id", type: TYPES.NVarChar, value: v.CarparkId }],
+    );
+    let result: CarparkApi;
+    if (locked.length === 0) {
+      result = await createCarparkRow(connection, actor, v);
+    } else {
+      if (locked[0].ArchivedAt) throw new CarparkArchivedError(v.Identifier);
+      const clash = await findCarparkByIdentifier(connection, v, v.CarparkId);
+      if (clash) throw new CarparkIdentifierTakenError(clash.Identifier as string, !!clash.ArchivedAt);
+      const before = (await readCarpark(connection, v.CarparkId)) as CarparkApi;
+      await executeQuery(
+        connection,
+        `UPDATE dbo.Carparks SET
+            Type = @Type,
+            Identifier = @Identifier,
+            AllocationKind = @AllocationKind,
+            TenantId = @TenantId,
+            RentPerAnnum = @RentPerAnnum,
+            Comments = @Comments,
+            UpdatedAt = SYSUTCDATETIME()
+         WHERE CarparkId = @Id`,
+        carparkParams(v, v.CarparkId).filter((p) => p.name !== "BuildingId"),
+      );
+      result = (await readCarpark(connection, v.CarparkId)) as CarparkApi;
+      await ledger.record(connection, {
+        action: "carpark.update",
+        actor,
+        after: result,
+        before,
+        buildingId: v.BuildingId,
+        subject: { id: v.CarparkId, type: "carpark" },
+        tenantId: result.tenantId ?? before.tenantId ?? undefined,
+      });
+    }
+    await commitTransaction(connection);
+    return result;
+  } catch (err) {
+    await rollbackQuietly(connection);
+    throw err;
+  }
 }
 
 // ── GET /api/getCarparks?buildingId=N ────────────────────────────────────────
@@ -3071,12 +3115,19 @@ async function upsertCarpark(
     }
 
     connection = await createRequestConnection(token);
-    const carpark = await upsertCarparkRow(connection, parsed.value);
+    const actor = await resolveLedgerActor(request, connection);
+    if (!actor) return unauthorizedResponse();
+    const carpark = await upsertCarparkRow(connection, actor, parsed.value);
     return { status: 200, jsonBody: { carpark } };
   } catch (error: any) {
     if (error instanceof CarparkArchivedError) {
       return { status: 409, jsonBody: { code: "CARPARK_ARCHIVED", error: error.message } };
     }
+    if (error instanceof CarparkIdentifierTakenError) {
+      return { status: 409, jsonBody: { code: error.archived ? "CARPARK_ARCHIVED" : "CARPARK_IDENTIFIER_EXISTS", error: error.message } };
+    }
+    const refusal = ledgerRefusal(error);
+    if (refusal) return refusal;
     const formatted = formatSqlError(error);
     context.error("upsertCarpark failed", {
       error: formatted,
@@ -3090,10 +3141,15 @@ async function upsertCarpark(
 }
 
 // ── POST /api/upsertCarparksBulk ─────────────────────────────────────────────
-// Bulk-add path for "add 12 bays in one go". Each row is upserted under a
-// single connection — partial failures return per-row results so the UI can
-// surface a "added 10 of 12 — 2 failed" message rather than rolling the
-// whole batch back.
+// Bulk-add path for "add 12 bays in one go". CREATE-ONLY (BL-1): a row whose
+// (building, identifier) already exists, archived or not, is never written; it comes
+// back as a per-row "already exists" result naming the existing bay. The rows that are
+// added share one transaction (any SQL failure rolls them all back) and each is ledgered.
+// Roles: accounts, accounts_approval, admin, director (cfo through the hierarchy).
+
+type CarparkBulkResult =
+  | { ok: true; carpark: CarparkApi }
+  | { ok: false; error: string; identifier?: string; alreadyExists?: true; existingIdentifier?: string };
 
 async function upsertCarparksBulk(
   request: HttpRequest,
@@ -3117,31 +3173,49 @@ async function upsertCarparksBulk(
     }
 
     connection = await createRequestConnection(token);
+    const actor = await resolveLedgerActor(request, connection);
+    if (!actor) return unauthorizedResponse();
 
-    const results: Array<
-      | { ok: true; carpark: CarparkApi }
-      | { ok: false; error: string; identifier?: string }
-    > = [];
-    for (const row of rows) {
-      const parsed = parseCarparkPayload(row);
-      if ("error" in parsed) {
-        results.push({
-          ok: false,
-          error: parsed.error,
-          identifier: row?.Identifier,
-        });
-        continue;
+    const results: CarparkBulkResult[] = [];
+    const seen = new Set<string>();
+    await beginTransaction(connection);
+    try {
+      for (const row of rows) {
+        const parsed = parseCarparkPayload(row);
+        if ("error" in parsed) {
+          results.push({ ok: false, error: parsed.error, identifier: row?.Identifier });
+          continue;
+        }
+        const v = parsed.value;
+        const key = `${v.BuildingId}|${v.Identifier.toLowerCase()}`;
+        if (seen.has(key)) {
+          results.push({
+            alreadyExists: true,
+            error: `Bay ${v.Identifier} appears more than once in this request.`,
+            existingIdentifier: v.Identifier,
+            identifier: v.Identifier,
+            ok: false,
+          });
+          continue;
+        }
+        seen.add(key);
+        try {
+          results.push({ ok: true, carpark: await createCarparkRow(connection, actor, v) });
+        } catch (err) {
+          if (!(err instanceof CarparkIdentifierTakenError)) throw err;
+          results.push({
+            alreadyExists: true,
+            error: err.message,
+            existingIdentifier: err.existingIdentifier,
+            identifier: v.Identifier,
+            ok: false,
+          });
+        }
       }
-      try {
-        const carpark = await upsertCarparkRow(connection, parsed.value);
-        results.push({ ok: true, carpark });
-      } catch (err: any) {
-        results.push({
-          ok: false,
-          error: err instanceof CarparkArchivedError ? err.message : formatSqlError(err),
-          identifier: parsed.value.Identifier,
-        });
-      }
+      await commitTransaction(connection);
+    } catch (err) {
+      await rollbackQuietly(connection);
+      throw err;
     }
 
     const okCount = results.filter((r) => r.ok).length;
@@ -3154,6 +3228,8 @@ async function upsertCarparksBulk(
       },
     };
   } catch (error: any) {
+    const refusal = ledgerRefusal(error);
+    if (refusal) return refusal;
     const formatted = formatSqlError(error);
     context.error("upsertCarparksBulk failed", {
       error: formatted,
