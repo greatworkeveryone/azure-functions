@@ -13,7 +13,7 @@ describe("auditActionLabel", () => {
   ])("%s reads %s", (code, label) => expect(auditActionLabel(code)).toBe(label));
   it("hands the same table to the search query", () => {
     const rows = auditLabelRows();
-    expect(JSON.parse(rows.labels)).toContainEqual({ code: "job.reopen", label: "Job reopened" });
+    expect(JSON.parse(rows.labels)).toContainEqual({ code: "job.status_recomputed", label: "Job status recalculated" });
     expect(JSON.parse(rows.verbs)).toContainEqual({ code: "approve", display: "approved" });
   });
 });
