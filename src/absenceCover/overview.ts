@@ -48,6 +48,8 @@ export interface SuggestionDto {
   label: string;
   /** This kind of item can be moved from here at all (a leave approval cannot). */
   movable: boolean;
+  /** The figure the decision is about, for a money item; null otherwise. Nothing else of the money facts is sent. */
+  money: { amount: number | null; subject: "quote" } | null;
   owner: PersonRef;
   reason: string;
   whyNot: string | null;
@@ -102,6 +104,7 @@ function suggestionOf(entry: PlanEntry, mode: CoverMode): SuggestionDto {
     itemType: item.type,
     label: item.label,
     movable: isMovable(item.move),
+    money: item.money ? { amount: item.money.amount, subject: item.money.subject } : null,
     owner: { name: absent.name, userId: absent.userId },
     reason: entry.reasonText,
     whyNot: blocked,

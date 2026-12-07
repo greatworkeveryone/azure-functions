@@ -5,12 +5,15 @@ import { rolesForRequest } from "../auth";
 import {
   AUDIT_AREAS,
   AUDIT_COLUMNS,
+  AUDIT_LABELLED_SQL,
+  AUDIT_NAME_SQL,
   AUDIT_READ_ROLES,
   AUDIT_UNION_SQL,
   OPERATIONAL_AUDIT_ACTIONS,
   fullAuditAccess,
   readableOperationalAudiences,
 } from "../auditLog";
+import { auditLabelRows } from "../auditActionLabels";
 import { darwinDayStartUtc, darwinNextDayStartUtc, parseDarwinDate } from "../ledger/darwinTime";
 import { closeConnection, createRequestConnection, executeQuery, type SqlParam } from "../db";
 import { showTestParam } from "../test-data";
@@ -86,7 +89,13 @@ export async function getAuditLog(
     });
   }
   if (search) {
-    predicates.push("(ActorName LIKE @Search ESCAPE '\\' OR Action LIKE @Search ESCAPE '\\')");
+    // The person's name, or the action as the screen words it ("Quote approved"), never the raw code.
+    predicates.push("(ActorName LIKE @Search ESCAPE '\\' OR ActionLabel LIKE @Search ESCAPE '\\')");
+    const rows = auditLabelRows();
+    params.push(
+      { name: "ActionLabels", type: TYPES.NVarChar, value: rows.labels },
+      { name: "ActionVerbs", type: TYPES.NVarChar, value: rows.verbs },
+    );
     params.push({
       name: "Search",
       type: TYPES.NVarChar,
@@ -94,17 +103,20 @@ export async function getAuditLog(
     });
   }
   const WHERE_SQL = predicates.length ? `WHERE ${predicates.join(" AND ")}` : "";
+  const feed = search
+    ? `AuditFeed AS (${AUDIT_UNION_SQL}), Feed AS (${AUDIT_LABELLED_SQL})`
+    : `AuditFeed AS (${AUDIT_UNION_SQL}), Feed AS (SELECT * FROM AuditFeed)`;
   let connection;
   try {
     connection = await createRequestConnection(auth.token);
     const rows = await executeQuery(
       connection,
-      `WITH AuditFeed AS (${AUDIT_UNION_SQL}) SELECT ${AUDIT_COLUMNS} FROM AuditFeed ${WHERE_SQL} ORDER BY OccurredAt DESC,AuditKey DESC OFFSET @Offset ROWS FETCH NEXT 50 ROWS ONLY`,
+      `WITH ${feed}, Paged AS (SELECT ${AUDIT_COLUMNS} FROM Feed ${WHERE_SQL} ORDER BY OccurredAt DESC,AuditKey DESC OFFSET @Offset ROWS FETCH NEXT 50 ROWS ONLY) ${AUDIT_NAME_SQL}`,
       params,
     );
     const count = await executeQuery(
       connection,
-      `WITH AuditFeed AS (${AUDIT_UNION_SQL}) SELECT COUNT_BIG(*) AS Total FROM AuditFeed ${WHERE_SQL}`,
+      `WITH ${feed} SELECT COUNT_BIG(*) AS Total FROM Feed ${WHERE_SQL}`,
       params,
     );
     return {
@@ -125,6 +137,9 @@ export async function getAuditLog(
           subjectId: row.SubjectId,
           buildingId: row.BuildingId ?? null,
           jobId: row.JobId ?? null,
+          subjectName: row.SubjectName ?? null,
+          tenantId: row.TenantId ?? null,
+          tenantName: row.TenantName ?? null,
         })),
       },
     };

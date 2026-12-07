@@ -99,6 +99,15 @@ describe("buildOverview: what is waiting", () => {
     expect(result.suggested[0]).toMatchObject({ autoMove: true, canMove: false, movable: true, whyNot: null });
   });
 
+  it("carries the amount and kind of a money item, and null for anything else", async () => {
+    const money = { amount: 60000, buildingId: 1, createdByName: null, subject: "quote" as const };
+    const result = await buildOverview(conn, manager, view([item({ id: "20", money }), item({ id: "21" })]), "live");
+    const byId = new Map(result.suggested.map((entry) => [entry.itemId, entry]));
+    expect(byId.get("20")?.money).toEqual({ amount: 60000, subject: "quote" });
+    expect(byId.get("21")?.money).toBeNull();
+    expect(JSON.stringify(byId.get("20"))).not.toContain("createdByName");
+  });
+
   it("says why an item that cannot be moved from here cannot", async () => {
     const leave = item({ capability: null, dueAt: due("2026-10-28"), move: "none", type: "leave_approval" });
     const result = await buildOverview(conn, manager, view([leave]), "live");

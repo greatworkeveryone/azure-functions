@@ -2,6 +2,7 @@ import { HttpRequest, type InvocationContext } from "@azure/functions";
 import { AppRole } from "../auth";
 import { executeQuery } from "../db";
 import {
+  AUDIT_NAME_SQL,
   AUDIT_UNION_SQL,
   fullAuditAccess,
   OPERATIONAL_AUDIT_ACTIONS,
@@ -139,4 +140,43 @@ it("filters operational event entries by the same Audience predicate as canReadE
   ]);
   expect(readableOperationalAudiences([AppRole.FACILITIES])).toEqual(["operational_staff"]);
   expect(readableOperationalAudiences([AppRole.USER])).toEqual([]);
+});
+describe("record names and search words", () => {
+  it("returns each row's record name from the same two queries, however many rows", async () => {
+    roles = [AppRole.DIRECTOR];
+    query.mockImplementation(async (_c, sql) =>
+      sql.includes("COUNT_BIG")
+        ? [{ Total: 2 }]
+        : [
+            { AuditKey: "ledger:9", OccurredAt: new Date("2026-10-21T00:00:00Z"), ActorName: "Dee", Action: "quote.approve", Area: "finance", SubjectType: "quote", SubjectId: "12", BuildingId: 1, JobId: 7, SubjectName: "261013-QT-3", TenantId: null, TenantName: null },
+            { AuditKey: "inspection:x", OccurredAt: new Date("2026-10-20T00:00:00Z"), ActorName: null, Action: "inspection.point_added", Area: "inspections", SubjectType: "inspection", SubjectId: "4", BuildingId: 1, JobId: null },
+          ],
+    );
+    const body = (await getAuditLog(req(), context)).jsonBody as any;
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(body.items[0]).toMatchObject({ subjectName: "261013-QT-3", jobId: 7 });
+    expect(body.items[1]).toMatchObject({ actor: null, subjectName: null });
+  });
+  it("reads names for the fifty-row page only, and money and tenancy names for full scope only", () => {
+    expect(AUDIT_NAME_SQL).toContain("FROM Paged p");
+    for (const subject of ["quote", "invoice", "purchase_order", "tenancy"])
+      expect(AUDIT_NAME_SQL).toContain(`@Full=1 AND p.SubjectType='${subject}'`);
+    expect(AUDIT_NAME_SQL).not.toMatch(/Reason|Computed|FinancialImpact|\$\.amount/);
+    expect(AUDIT_UNION_SQL).not.toContain("'Not recorded'");
+  });
+  it("searches the person and the action as the screen words it, not the raw code", async () => {
+    await getAuditLog(req("?search=Quote%20approved"), context);
+    const sql = query.mock.calls[0][1];
+    expect(sql).toContain("ActorName LIKE @Search");
+    expect(sql).toContain("ActionLabel LIKE @Search");
+    expect(sql).not.toMatch(/\bAction LIKE @Search/);
+    const names = query.mock.calls[0][2]!.map((p) => p.name);
+    expect(names).toEqual(expect.arrayContaining(["ActionLabels", "ActionVerbs"]));
+    expect(query.mock.calls[1][2]).toEqual(query.mock.calls[0][2]);
+  });
+  it("does not label the feed when nobody searches", async () => {
+    await getAuditLog(req("?buildingId=5"), context);
+    expect(query.mock.calls[0][1]).not.toContain("ActionLabels");
+    expect(query.mock.calls[0][2]).toContainEqual(expect.objectContaining({ name: "Building", value: 5 }));
+  });
 });

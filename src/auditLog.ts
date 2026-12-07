@@ -60,7 +60,7 @@ export const AUDIT_UNION_SQL = `
  UNION ALL
  SELECT CONCAT('people:',AuditId),CreatedAt,ActorName,CONCAT(Subject,'.',Action),'people',Subject,CONVERT(NVARCHAR(128),SubjectId),NULL,NULL FROM dbo.PeopleWorkflowAudit WHERE @Full=1
  UNION ALL
- SELECT CONCAT('inspection:',o.OpId),o.AppliedAt,'Not recorded',CONCAT('inspection.',o.OpType),'inspections','inspection',CONVERT(NVARCHAR(128),o.InspectionId),i.BuildingId,NULL FROM dbo.InspectionOperationLog o JOIN dbo.Inspections i ON i.Id=o.InspectionId
+ SELECT CONCAT('inspection:',o.OpId),o.AppliedAt,CAST(NULL AS NVARCHAR(200)),CONCAT('inspection.',o.OpType),'inspections','inspection',CONVERT(NVARCHAR(128),o.InspectionId),i.BuildingId,NULL FROM dbo.InspectionOperationLog o JOIN dbo.Inspections i ON i.Id=o.InspectionId
  UNION ALL
  SELECT CONCAT('event:',a.EntryId),a.CreatedAt,a.ActorName,CONCAT('event.',a.EntryType),'events','event',CONVERT(NVARCHAR(128),a.EventId),a.BuildingId,NULL FROM dbo.MajorEventEntries a JOIN dbo.MajorEvents e ON e.EventId=a.EventId WHERE @Full=1 OR (e.Domain='operational' AND e.Audience IN (SELECT [value] FROM OPENJSON(@EventAudiences)))
  UNION ALL
@@ -68,3 +68,38 @@ export const AUDIT_UNION_SQL = `
 `;
 export const AUDIT_COLUMNS =
   "AuditKey,OccurredAt,ActorName,Action,Area,SubjectType,SubjectId,BuildingId,JobId";
+
+// What the screen calls a record: read only for the 50 rows of a page, never per row of the feed.
+// A document number comes from the ledger's own snapshot (the same place the finance screens read it);
+// only that one text value leaves, never a snapshot, an amount or a reason. Money and tenancy names
+// are for full-scope readers only, so Facilities learns nothing it could not already see.
+export const AUDIT_NAME_SQL = `
+ SELECT p.AuditKey,p.OccurredAt,p.ActorName,p.Action,p.Area,p.SubjectType,p.SubjectId,p.BuildingId,p.JobId,
+ CASE
+  WHEN p.SubjectType='job' THEN j.Title
+  WHEN @Full=1 AND p.SubjectType='quote' THEN COALESCE(JSON_VALUE(dl.[After],'$.quoteNumber'),JSON_VALUE(dl.[Before],'$.quoteNumber'))
+  WHEN @Full=1 AND p.SubjectType='invoice' THEN COALESCE(JSON_VALUE(dl.[After],'$.invoiceNumber'),JSON_VALUE(dl.[After],'$.supplierInvoiceNumber'),JSON_VALUE(dl.[Before],'$.invoiceNumber'),JSON_VALUE(dl.[Before],'$.supplierInvoiceNumber'))
+  WHEN @Full=1 AND p.SubjectType='purchase_order' THEN COALESCE(JSON_VALUE(dl.[After],'$.poNumber'),JSON_VALUE(dl.[Before],'$.poNumber'))
+  WHEN @Full=1 AND p.SubjectType='tenancy' THEN COALESCE(t.TradingName,t.LegalName)
+  WHEN p.SubjectType='key_checkout' THEN kb.CheckedOutTo
+  WHEN p.SubjectType='document' THEN rd.Title
+ END AS SubjectName,
+ CASE WHEN @Full=1 THEN COALESCE(dl.TenantId,CASE WHEN p.SubjectType='tenancy' THEN t.TenantId END) END AS TenantId,
+ CASE WHEN @Full=1 AND p.SubjectType<>'tenancy' THEN COALESCE(dt.TradingName,dt.LegalName) END AS TenantName
+ FROM Paged p
+ LEFT JOIN dbo.Jobs j ON p.SubjectType='job' AND j.JobID=TRY_CONVERT(INT,p.SubjectId)
+ LEFT JOIN dbo.DecisionLedger dl ON p.AuditKey LIKE 'ledger:%' AND dl.LedgerId=TRY_CONVERT(BIGINT,SUBSTRING(p.AuditKey,8,30))
+ LEFT JOIN dbo.Tenants t ON @Full=1 AND p.SubjectType='tenancy' AND t.TenantId=TRY_CONVERT(INT,p.SubjectId)
+ LEFT JOIN dbo.Tenants dt ON @Full=1 AND dt.TenantId=dl.TenantId
+ LEFT JOIN dbo.KeyCheckoutBatches kb ON p.SubjectType='key_checkout' AND kb.Id=TRY_CONVERT(INT,p.SubjectId)
+ LEFT JOIN dbo.RegisterDocuments rd ON p.SubjectType='document' AND rd.DocumentId=TRY_CONVERT(INT,p.SubjectId)
+ ORDER BY p.OccurredAt DESC,p.AuditKey DESC`;
+
+// The feed with each row's action as the screen words it, for search only (see auditActionLabels.ts).
+export const AUDIT_LABELLED_SQL = `
+ SELECT f.*,COALESCE(lab.Label,CONCAT_WS(' ',
+  NULLIF(REPLACE(REPLACE(CASE WHEN CHARINDEX('.',f.Action)=0 THEN '' ELSE LEFT(f.Action,LEN(f.Action)-CHARINDEX('.',REVERSE(f.Action))) END,'.',' '),'_',' '),''),
+  COALESCE(v.Display,REPLACE(CASE WHEN CHARINDEX('.',f.Action)=0 THEN f.Action ELSE RIGHT(f.Action,CHARINDEX('.',REVERSE(f.Action))-1) END,'_',' ')))) AS ActionLabel
+ FROM AuditFeed f
+ LEFT JOIN OPENJSON(@ActionLabels) WITH (Code NVARCHAR(128) '$.code',Label NVARCHAR(200) '$.label') lab ON lab.Code=f.Action
+ LEFT JOIN OPENJSON(@ActionVerbs) WITH (Code NVARCHAR(64) '$.code',Display NVARCHAR(64) '$.display') v ON v.Code=CASE WHEN CHARINDEX('.',f.Action)=0 THEN f.Action ELSE RIGHT(f.Action,CHARINDEX('.',REVERSE(f.Action))-1) END`;
