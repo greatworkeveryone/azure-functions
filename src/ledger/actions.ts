@@ -339,6 +339,8 @@ export const LEDGER_ACTIONS = {
   // email redirects purchase orders, so the write is always an exception.
   // SECA-04: a second person confirming a changed contractor email or ABN (migration 196).
   "contractor.contact_confirm": { exception: true, reasonRequired: false, subjects: ["contractor"] },
+  // Local overrides on a work request taken off (resetWorkRequestLocal): `before` holds the typed values, costs included.
+  "work_request.reset_local": { exception: true, reasonRequired: false, subjects: ["work_request"] },
   "contractor.update": { exception: true, reasonRequired: false, subjects: ["contractor"] },
   "access.anomaly": { exception: true, reasonRequired: false, subjects: ["app_user"] },
   "access.profile_change": { exception: true, reasonRequired: false, subjects: ["app_user"] },

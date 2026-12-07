@@ -229,6 +229,59 @@ describe("applyInspectionOps batching (F13)", () => {
   });
 });
 
+// ── BL-5: an error that ends the transaction fails the whole batch ───────────
+
+describe("applyInspectionOps transaction-ending errors (BL-5)", () => {
+  type OpsOut = { applied: string[]; rejected?: { id: string; reason: string }[] };
+  const batch = {
+    inspectionId: 7,
+    ops: ["a", "b", "c"].map((n) => ({
+      id: `op-${n}`, inspectionId: 7, createdAt: "",
+      op: { type: "addLevel", levelId: `lvl-${n}`, name: `Level ${n}`, addedAt: "2026-07-01T00:00:00Z" },
+    })),
+  };
+
+  function failSecondLevel(openTransactions: number, error: Error): void {
+    let levelInserts = 0;
+    db.executeQuery.mockImplementation(async (_conn: unknown, sql: string) => {
+      if (sql.includes("WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id")) return [{ Revision: 1, Status: "draft" }];
+      if (sql.includes("OUTPUT INSERTED.Revision")) return [{ Revision: 2 }];
+      if (sql.includes("@@TRANCOUNT")) return [{ OpenTransactions: openTransactions }];
+      if (sql.includes("INSERT INTO dbo.InspectionLevels")) {
+        levelInserts += 1;
+        if (levelInserts === 2) throw error;
+      }
+      if (sql === "ROLLBACK TRANSACTION op_sp" && openTransactions === 0) throw new Error("no transaction is active");
+      return [];
+    });
+  }
+
+  it("a deadlock mid-batch rolls the whole batch back: nothing else runs, nothing commits, the caller gets an error", async () => {
+    failSecondLevel(0, Object.assign(new Error("Transaction was deadlocked"), { number: 1205 }));
+
+    const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: batch }), makeContext());
+
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(res.jsonBody)).toMatch(/nothing in this batch was saved/i);
+    expect(callsMatching("INSERT INTO dbo.InspectionLevels")).toHaveLength(2); // op-c never ran
+    expect(callsMatching("INSERT INTO dbo.InspectionOperationLog")).toHaveLength(1); // only op-a, before the failure
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+    expect(db.rollbackTransaction).toHaveBeenCalled();
+  });
+
+  it("an ordinary failure inside a live transaction stays a per-op rejection", async () => {
+    failSecondLevel(1, new Error("some constraint"));
+
+    const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: batch }), makeContext());
+
+    const out = res.jsonBody as OpsOut;
+    expect(res.status).toBe(200);
+    expect(out.applied).toEqual(["op-a", "op-c"]);
+    expect(out.rejected).toEqual([{ id: "op-b", reason: expect.any(String) }]);
+    expect(db.commitTransaction).toHaveBeenCalled();
+  });
+});
+
 // ── removeAttachment keeps the file ──────────────────────────────────────────
 
 describe("applyInspectionOps removeAttachment", () => {

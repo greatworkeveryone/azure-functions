@@ -1,6 +1,8 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { Connection, TYPES } from "tedious";
-import { createRequestConnection, executeQuery, closeConnection, SqlParam } from "../db";
+import { beginTransaction, closeConnection, commitTransaction, createRequestConnection, executeQuery, rollbackTransaction, SqlParam } from "../db";
+import { record } from "../ledger";
+import { resolveLedgerActor } from "../ledger/actor";
 import { fetchWorkRequests, fetchWorkRequestById, createWorkRequest, bulkStatusUpdate, MyWorkRequest, BulkStatusUpdatePayload2Item, CreateWorkRequestPayload } from "../mybuildings-client";
 import { ACTION_ROLES } from "../action-roles";
 import { AppRole, extractToken, requireRole, unauthorizedResponse, errorResponse, verifiedIdentityFromRequest } from "../auth";
@@ -645,7 +647,8 @@ async function updateWorkRequestLocal(request: HttpRequest, context: InvocationC
 }
 
 // ── POST /api/resetWorkRequestLocal ───────────────────────────────────────────
-// Deletes the overlay row so the WR reverts to pure myBuildings values.
+// Deletes the overlay row so the WR reverts to pure myBuildings values. The row is
+// ledgered first (before values), in the same transaction.
 
 async function resetWorkRequestLocal(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
@@ -662,11 +665,36 @@ async function resetWorkRequestLocal(request: HttpRequest, context: InvocationCo
       return { status: 400, jsonBody: { error: "WorkRequestID (number) is required" } };
     }
     connection = await createRequestConnection(token);
-    await executeQuery(
-      connection,
-      "DELETE FROM WorkRequestOverrides WHERE WorkRequestID = @WorkRequestID",
-      [{ name: "WorkRequestID", type: TYPES.Int, value: WorkRequestID }],
-    );
+    const actor = await resolveLedgerActor(request, connection);
+    if (!actor) return unauthorizedResponse();
+
+    // The overrides hold values typed in Floorplan (costs, notes) that exist nowhere else, so what is
+    // removed is read under lock and ledgered in the same transaction as the delete (BL-9).
+    await beginTransaction(connection);
+    try {
+      const removed = await executeQuery(
+        connection,
+        "SELECT * FROM WorkRequestOverrides WITH (UPDLOCK, HOLDLOCK) WHERE WorkRequestID = @WorkRequestID",
+        [{ name: "WorkRequestID", type: TYPES.Int, value: WorkRequestID }],
+      );
+      if (removed.length > 0) {
+        await record(connection, {
+          action: "work_request.reset_local",
+          actor,
+          before: removed[0],
+          subject: { id: WorkRequestID, type: "work_request" },
+        });
+      }
+      await executeQuery(
+        connection,
+        "DELETE FROM WorkRequestOverrides WHERE WorkRequestID = @WorkRequestID",
+        [{ name: "WorkRequestID", type: TYPES.Int, value: WorkRequestID }],
+      );
+      await commitTransaction(connection);
+    } catch (error) {
+      await rollbackTransaction(connection).catch(() => {});
+      throw error;
+    }
     const stored = await executeQuery(
       connection,
       `SELECT ${workRequestSelectColumns()} FROM WorkRequests wr ${WR_OVERLAY_JOIN} WHERE wr.WorkRequestID = @WorkRequestID`,
