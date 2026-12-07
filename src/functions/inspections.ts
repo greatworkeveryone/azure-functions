@@ -91,6 +91,24 @@ export function opRejectionReason(err: unknown): string {
 }
 
 
+/** The batch's transaction ended mid-way (deadlock victim, severe error). Nothing from the batch was saved. */
+class OpsBatchAborted extends Error {
+  constructor() {
+    super("Nothing in this batch was saved: the database ended the transaction part-way. Send the same batch again.");
+    this.name = "OpsBatchAborted";
+  }
+}
+
+/** False only when the server confirms no transaction is open; an unreadable answer counts as ended. */
+async function transactionIsOpen(connection: any): Promise<boolean> {
+  try {
+    const rows = await executeQuery(connection, "SELECT @@TRANCOUNT AS OpenTransactions", []);
+    return rows.length === 0 || Number(rows[0].OpenTransactions) > 0;
+  } catch {
+    return false;
+  }
+}
+
 // Inspection authors = the field inspectors plus their managers. Includes plain
 // FACILITIES: they walk the building and create/edit/complete/merge inspections.
 // Mirrors the frontend `editInspections` / `mergeInspections` capabilities
@@ -762,7 +780,14 @@ export async function applyInspectionOps(
           );
           applied.push(queued.id);
         } catch (err: any) {
-          await executeQuery(connection, "ROLLBACK TRANSACTION op_sp", []).catch(() => {});
+          const savepointRolledBack = await executeQuery(connection, "ROLLBACK TRANSACTION op_sp", []).then(() => true, () => false);
+          // A deadlock (1205) or a severe error ends the whole transaction, and the savepoint rollback then fails.
+          // Carrying on would run the later ops outside it, one autocommit each, and a retry would apply the earlier
+          // ones after them. Only an error that left the transaction alive is a per-op rejection (BL-5).
+          if (!savepointRolledBack || !(await transactionIsOpen(connection))) {
+            context.error(`op ${queued.id} (${queued.op?.type}) ended the transaction; failing the whole batch:`, err);
+            throw new OpsBatchAborted();
+          }
           context.error(`op ${queued.id} (${queued.op?.type}) failed:`, err);
           rejected.push({ id: queued.id, reason: opRejectionReason(err) });
         }
@@ -777,6 +802,7 @@ export async function applyInspectionOps(
     }
   } catch (error: any) {
     context.error("applyInspectionOps failed:", error.message);
+    if (error instanceof OpsBatchAborted) return { status: 500, jsonBody: { error: error.message } };
     return errorResponse("Failed to apply ops", error.message);
   } finally {
     if (connection) closeConnection(connection);

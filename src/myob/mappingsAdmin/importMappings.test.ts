@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 
-jest.mock("../../ledger", () => ({ record: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../../ledger", () => ({ newCorrelationId: jest.fn(() => "corr-1"), record: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("./mappingsStore", () => ({ loadRefs: jest.fn(), writePlan: jest.fn().mockResolvedValue(undefined) }));
 
 import { importMappings, type ImportInput } from "./importMappings";
@@ -57,6 +57,27 @@ describe("importMappings", () => {
     expect(byFile[`${OTHER}:mappings`]).toMatchObject({
       added: 1, changed: 1, changes: [{ after: expect.objectContaining({ supplierUid: SUP2 }), before: expect.objectContaining({ supplierUid: SUP }), key: `${OTHER}|13` }], skipped: 0,
     });
+  });
+
+  it("ledgers every changed mapping's before-value, in parts of 100 under one correlation (BL-2)", async () => {
+    const ids = Array.from({ length: 250 }, (_unused, i) => i + 1);
+    const existing = new Map(ids.map((id) => [`${DEMO}|${id}`, { rowVersion: `v${id}`, values: { abn: null, supplierName: `Old ${id}`, supplierUid: SUP, taxCode: null, taxCodeUid: null } }]));
+    store.loadRefs.mockResolvedValue({ ...refs(existing), contractors: new Map(ids.map((id) => [id, { abn: null, name: `C${id}` }])) });
+    const csv = HEAD + ids.map((id) => `${DEMO},${id},${SUP2},New ${id}\n`).join("");
+    const preview = await importMappings({} as never, JOHANNE, input({ csv }));
+    expect(preview.plan.counts.change).toBe(250);
+    await importMappings({} as never, JOHANNE, input({ csv, mode: "apply", note: "Big file", previewHash: preview.plan.hash }));
+
+    expect(record).toHaveBeenCalledTimes(3);
+    const entries = record.mock.calls.map((call: unknown[]) => call[1] as { after: Record<string, unknown>; correlationId?: string });
+    expect(entries.map((e) => [e.after.part, e.after.parts])).toEqual([[1, 3], [2, 3], [3, 3]]);
+    expect(new Set(entries.map((e) => e.correlationId)).size).toBe(1);
+    expect(entries[0].correlationId).toBeTruthy();
+    for (const entry of entries) expect(entry.after).toMatchObject({ changed: 250, kind: "suppliers" });
+    const changes = entries.flatMap((e) => e.after.changes as { before: { supplierName: string }; after: unknown; key: string }[]);
+    expect(changes).toHaveLength(250);
+    expect(new Set(changes.map((c) => c.key)).size).toBe(250);
+    expect(changes.every((c) => c.before.supplierName.startsWith("Old "))).toBe(true);
   });
 
   it("previews without locking, writing or ledgering", async () => {
