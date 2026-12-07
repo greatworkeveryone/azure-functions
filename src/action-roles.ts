@@ -308,6 +308,7 @@ export const ACTION_ROLES = {
       "upsertCarpark",
       "upsertMiscFee",
       "upsertTenantIncentive",
+      "importScheduledRateSteps",
       "upsertLeaseAdministration",
       "archiveTenantNote",
       "unarchiveTenantNote",
