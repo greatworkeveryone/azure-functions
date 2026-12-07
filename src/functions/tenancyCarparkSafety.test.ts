@@ -45,7 +45,7 @@ jest.mock("../ledger/actor", () => ({
 
 const auth = jest.requireMock("../auth") as { requireRole: jest.Mock };
 const db = jest.requireMock("../db") as Record<"beginTransaction" | "commitTransaction" | "executeQuery" | "rollbackTransaction", jest.Mock>;
-const ledger = jest.requireMock("../ledger") as { record: jest.Mock };
+const ledger = jest.requireMock("../ledger") as { newCorrelationId: jest.Mock; record: jest.Mock };
 
 require("./tenancy");
 const handlers = (globalThis as unknown as { __dl1Handlers: Record<string, Handler> }).__dl1Handlers;
@@ -55,10 +55,14 @@ const post = (body: unknown) => ({ headers: { get: () => null }, json: async () 
 
 type Bay = Record<string, any>;
 let store: Bay[];
+let versionCounter = 0;
+// 8 bytes like a real ROWVERSION; bumps on every write.
+const nextVersion = () => Buffer.from((++versionCounter).toString(16).padStart(16, "0"), "hex");
+const hex = (b: Buffer) => b.toString("hex");
 const bay = (over: Bay): Bay => ({
   AllocationKind: "tenant", ArchivedAt: null, ArchivedBy: null, ArchiveReason: null, BuildingId: 5,
   CarparkId: "cp-B12", Comments: "sublet to X until June", CreatedAt: new Date("2026-01-01"), Identifier: "B12",
-  RentPerAnnum: 2400, TenantId: 9, Type: "motorbike", UpdatedAt: new Date("2026-01-01"), ...over,
+  RentPerAnnum: 2400, TenantId: 9, Type: "motorbike", UpdatedAt: new Date("2026-01-01"), Version: nextVersion(), ...over,
 });
 
 // A small in-memory dbo.Carparks: understands the lookups, INSERT and UPDATE the handlers send.
@@ -66,17 +70,18 @@ function fakeDb() {
   db.executeQuery.mockImplementation(async (_c: unknown, sql: string, params: { name: string; value: any }[] = []) => {
     const p: Record<string, any> = Object.fromEntries(params.map((x) => [x.name, x.value]));
     if (/INSERT INTO dbo\.Carparks/.test(sql)) {
-      store.push(bay({ AllocationKind: p.AllocationKind, BuildingId: p.BuildingId, CarparkId: p.Id, Comments: p.Comments, Identifier: p.Identifier, RentPerAnnum: p.RentPerAnnum, TenantId: p.TenantId, Type: p.Type }));
+      store.push(bay({ Version: nextVersion(), AllocationKind: p.AllocationKind, BuildingId: p.BuildingId, CarparkId: p.Id, Comments: p.Comments, Identifier: p.Identifier, RentPerAnnum: p.RentPerAnnum, TenantId: p.TenantId, Type: p.Type }));
       return [];
     }
     if (/UPDATE dbo\.Carparks SET/.test(sql)) {
       const row = store.find((r) => r.CarparkId === p.Id);
-      if (row) Object.assign(row, { AllocationKind: p.AllocationKind, Comments: p.Comments, Identifier: p.Identifier, RentPerAnnum: p.RentPerAnnum, TenantId: p.TenantId, Type: p.Type });
+      if (row) Object.assign(row, { Version: nextVersion(), AllocationKind: p.AllocationKind, Comments: p.Comments, Identifier: p.Identifier, RentPerAnnum: p.RentPerAnnum, TenantId: p.TenantId, Type: p.Type });
       return [];
     }
     if (/FROM dbo\.Carparks/.test(sql)) {
       const byId = /CarparkId = @Id/.test(sql) && !/CarparkId <> @Except/.test(sql);
       const byIdent = /Identifier = @Identifier/.test(sql);
+      if (!byId && !byIdent) return store.filter((r) => r.BuildingId === p.BuildingId).map((r) => ({ ...r }));
       return store.filter((r) => p.Except == null || r.CarparkId !== p.Except).filter((r) => (byId && r.CarparkId === p.Id) || (byIdent && r.BuildingId === p.BuildingId && String(r.Identifier).toLowerCase() === String(p.Identifier).toLowerCase())).map((r) => ({ ...r }));
     }
     return [];
@@ -92,7 +97,9 @@ const actions = () => ledger.record.mock.calls.map((c: unknown[]) => (c[1] as { 
 beforeEach(() => {
   jest.clearAllMocks();
   auth.requireRole.mockResolvedValue(null);
+  versionCounter = 0;
   store = [bay({})];
+  ledger.newCorrelationId.mockReturnValue("6f9619ff-8b86-d011-b42d-00c04fc964ff");
   fakeDb();
 });
 
@@ -152,8 +159,48 @@ describe("upsertCarparksBulk is create-only", () => {
   });
 });
 
+describe("upsertCarparksBulk is bounded and reads back as one act (DF-2)", () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => newRow({ CarparkId: `n-${i}`, Identifier: `Z${i}` }));
+
+  it("accepts 200 rows", async () => {
+    const res = await handlers.upsertCarparksBulk(post({ Carparks: many(200) }), ctx);
+    expect(res.status).toBe(200);
+    expect(res.jsonBody.successCount).toBe(200);
+  });
+
+  it("refuses 201 rows with a 400, opening no transaction and writing nothing", async () => {
+    const res = await handlers.upsertCarparksBulk(post({ Carparks: many(201) }), ctx);
+    expect(res.status).toBe(400);
+    expect(res.jsonBody.code).toBe("CARPARK_BATCH_TOO_LARGE");
+    expect(db.beginTransaction).not.toHaveBeenCalled();
+    expect(sqls().some((s) => /INSERT INTO dbo\.Carparks/.test(s))).toBe(false);
+    expect(ledger.record).not.toHaveBeenCalled();
+  });
+
+  it("refuses 400 rows the same way", async () => {
+    const res = await handlers.upsertCarparksBulk(post({ Carparks: many(400) }), ctx);
+    expect(res.status).toBe(400);
+  });
+
+  it("gives every ledger row of one batch the same correlation id", async () => {
+    await handlers.upsertCarparksBulk(post({ Carparks: many(3) }), ctx);
+    const ids = ledger.record.mock.calls.map((c: unknown[]) => (c[1] as { correlationId?: string }).correlationId);
+    expect(ids).toHaveLength(3);
+    expect(ids.every((id) => id === "6f9619ff-8b86-d011-b42d-00c04fc964ff")).toBe(true);
+    expect(ledger.newCorrelationId).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("getCarparks returns the row version (DF-4)", () => {
+  it("encodes Version as hex rowVersion", async () => {
+    const res = await handlers.getCarparks({ headers: { get: () => null }, json: async () => ({}), query: { get: (k: string) => (k === "buildingId" ? "5" : null) } } as unknown as HttpRequest, ctx);
+    expect(res.status).toBe(200);
+    expect(res.jsonBody.carparks[0].rowVersion).toBe(hex(store[0].Version));
+  });
+});
+
 describe("upsertCarpark (single bay) matches by id only", () => {
-  const edit = (over: Record<string, unknown> = {}) => ({ ...newRow({ CarparkId: "cp-B12", Comments: "kept", RentPerAnnum: 2500, AllocationKind: "tenant", TenantId: 9, Type: "motorbike" }), ...over });
+  const edit = (over: Record<string, unknown> = {}) => ({ rowVersion: hex(store[0].Version), ...newRow({ CarparkId: "cp-B12", Comments: "kept", RentPerAnnum: 2500, AllocationKind: "tenant", TenantId: 9, Type: "motorbike" }), ...over });
 
   it("updates by CarparkId and ledgers before and after", async () => {
     const res = await handlers.upsertCarpark(post(edit()), ctx);
@@ -203,5 +250,52 @@ describe("upsertCarpark (single bay) matches by id only", () => {
     const res = await handlers.upsertCarpark(post(edit()), ctx);
     expect(res.status).toBe(403);
     expect(db.executeQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe("upsertCarpark edit carries the row version (DF-4, rule 6)", () => {
+  const edit = (over: Record<string, unknown> = {}) => ({ ...newRow({ CarparkId: "cp-B12", Comments: "mine", RentPerAnnum: 2500, AllocationKind: "tenant", TenantId: 9, Type: "motorbike" }), ...over });
+
+  it("refuses an edit that sends no version, writing nothing", async () => {
+    const res = await handlers.upsertCarpark(post(edit()), ctx);
+    expect(res.status).toBe(400);
+    expect(res.jsonBody.code).toBe("ROW_VERSION_REQUIRED");
+    expect(store[0].RentPerAnnum).toBe(2400);
+    expect(sqls().some((s) => /UPDATE dbo\.Carparks/.test(s))).toBe(false);
+    expect(ledger.record).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 CARPARK_STALE with the current bay when someone else edited it first, and writes nothing", async () => {
+    const readWith = hex(store[0].Version);
+    store[0].RentPerAnnum = 3000; // the other person's save
+    store[0].Version = nextVersion();
+    const res = await handlers.upsertCarpark(post(edit({ rowVersion: readWith })), ctx);
+    expect(res.status).toBe(409);
+    expect(res.jsonBody.code).toBe("CARPARK_STALE");
+    expect(res.jsonBody.currentState).toMatchObject({ carparkId: "cp-B12", rentPerAnnum: 3000 });
+    expect(store[0].RentPerAnnum).toBe(3000);
+    expect(ledger.record).not.toHaveBeenCalled();
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+  });
+
+  it("saves when the version matches, returns the new version, and the old one is then stale", async () => {
+    const readWith = hex(store[0].Version);
+    const res = await handlers.upsertCarpark(post(edit({ rowVersion: readWith })), ctx);
+    expect(res.status).toBe(200);
+    expect(res.jsonBody.carpark.rowVersion).not.toBe(readWith);
+    expect(res.jsonBody.carpark.rowVersion).toBe(hex(store[0].Version));
+    const again = await handlers.upsertCarpark(post(edit({ rowVersion: readWith, RentPerAnnum: 1 })), ctx);
+    expect(again.status).toBe(409);
+    expect(store[0].RentPerAnnum).toBe(2500);
+  });
+
+  it("a malformed version is refused like a missing one", async () => {
+    const res = await handlers.upsertCarpark(post(edit({ rowVersion: "nope" })), ctx);
+    expect(res.status).toBe(400);
+  });
+
+  it("adding a new bay through this route needs no version", async () => {
+    const res = await handlers.upsertCarpark(post(edit({ CarparkId: "fresh-9", Identifier: "B99" })), ctx);
+    expect(res.status).toBe(200);
   });
 });
