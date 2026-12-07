@@ -1851,6 +1851,9 @@ async function upsertOccupancy(
     body = (await request.json()) as Record<string, any>;
     const { OccupancyId, TenantId, BuildingId, Level, Area, SizeSqm, Notes } =
       body;
+    // Paste path: the suite may only be created. A cell already on the register
+    // is refused untouched (DL3), because a paste carries no deliberate area or notes.
+    const createOnly = body.CreateOnly === true;
 
     if (typeof OccupancyId !== "string" || !OccupancyId) {
       return {
@@ -1872,6 +1875,10 @@ async function upsertOccupancy(
     }
     if (typeof SizeSqm !== "number" || !Number.isFinite(SizeSqm)) {
       return { status: 400, jsonBody: { error: "SizeSqm (number) required" } };
+    }
+    // Notes: absent = keep what is stored; "" or null = clear on purpose.
+    if (Notes !== undefined && Notes !== null && typeof Notes !== "string") {
+      return { status: 400, jsonBody: { error: "Notes must be a string" } };
     }
     const reassign = parseReassign(body.Reassign);
     if (reassign === null) {
@@ -1911,7 +1918,7 @@ async function upsertOccupancy(
       // than fail with a duplicate-key error.
       const existing = await executeQuery(
         connection,
-        `SELECT o.OccupancyId, o.TenantId, o.ArchivedAt, t.LegalName, t.TradingName
+        `SELECT o.OccupancyId, o.TenantId, o.ArchivedAt, o.Notes, t.LegalName, t.TradingName
          FROM dbo.TenantOccupancies o WITH (UPDLOCK, ROWLOCK)
          LEFT JOIN dbo.Tenants t ON t.TenantId = o.TenantId
          WHERE o.OccupancyId = @Id
@@ -1931,6 +1938,16 @@ async function upsertOccupancy(
         await rollbackQuietly(connection);
         return occupancyArchivedResponse(archivedRow, Level, Area);
       }
+      if (createOnly && (byId || atCell)) {
+        await rollbackQuietly(connection);
+        return {
+          status: 409,
+          jsonBody: {
+            code: "occupancy_exists",
+            error: `${Level} · ${Area} is already on the register, so it was left as it is.`,
+          },
+        };
+      }
       // Moving this area onto a cell another row already holds.
       if (byId && atCell) {
         await rollbackQuietly(connection);
@@ -1949,6 +1966,9 @@ async function upsertOccupancy(
       if (target) {
         effectiveOccupancyId = target.OccupancyId as string;
       }
+      const storedNotes = (target?.Notes as string | null | undefined) ?? null;
+      const notesToStore: string | null =
+        Notes === undefined ? storedNotes : Notes === null || Notes.trim() === "" ? null : Notes;
 
       if (!target) {
         await executeQuery(
@@ -1969,7 +1989,7 @@ async function upsertOccupancy(
               value: SizeSqm,
               options: DECIMAL_OPTS.SizeSqm,
             },
-            { name: "Notes", type: TYPES.NVarChar, value: Notes ?? null },
+            { name: "Notes", type: TYPES.NVarChar, value: notesToStore },
           ],
         );
       } else {
@@ -1994,7 +2014,7 @@ async function upsertOccupancy(
               value: SizeSqm,
               options: DECIMAL_OPTS.SizeSqm,
             },
-            { name: "Notes", type: TYPES.NVarChar, value: Notes ?? null },
+            { name: "Notes", type: TYPES.NVarChar, value: notesToStore },
           ],
         );
       }
@@ -2009,7 +2029,7 @@ async function upsertOccupancy(
         Level,
         Area,
         SizeSqm,
-        Notes,
+        Notes: notesToStore,
         RentPerAnnum: rentPerAnnum,
       });
       const today = todayInDarwin();
