@@ -132,6 +132,9 @@ export const LEDGER_ACTIONS = {
   "agreed_service.edit": { exception: false, reasonRequired: false, subjects: ["agreed_service"] },
   "agreed_service.archive": { exception: true, reasonRequired: true, subjects: ["agreed_service"] },
   "agreed_service.unarchive": { exception: true, reasonRequired: true, subjects: ["agreed_service"] },
+  // A bay added or edited on the carpark routes (BL-1): the edit keeps the old values in `before`.
+  "carpark.create": { exception: false, reasonRequired: false, subjects: ["carpark"] },
+  "carpark.update": { exception: false, reasonRequired: false, subjects: ["carpark"] },
   "carpark.archive": { exception: true, reasonRequired: true, subjects: ["carpark"] },
   "carpark.unarchive": { exception: true, reasonRequired: true, subjects: ["carpark"] },
   // A tenancy's notes are archived, never deleted (D11). Each needs a reason.

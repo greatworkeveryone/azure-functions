@@ -218,7 +218,8 @@ describe("an archived area or bay is not quietly reused", () => {
 
   it("upsertCarpark onto an archived bay answers 409 and writes nothing", async () => {
     db.executeQuery.mockImplementation(async (_c: unknown, sql: string) =>
-      /FROM dbo\.Carparks\s+WHERE CarparkId = @Id/.test(sql) ? [{ ArchivedAt: new Date(), CarparkId: "cp-1" }] : [],
+      // The bay is found by its identifier (the id is new); an archived bay is never reused.
+      /FROM dbo\.Carparks.*Identifier = @Identifier/s.test(sql) ? [{ ArchivedAt: new Date(), CarparkId: "cp-1", Identifier: "B12" }] : [],
     );
     const res = await handlers.upsertCarpark(
       post({ AllocationKind: "vacant", BuildingId: 3, CarparkId: "cp-new", Identifier: "B12", Type: "basement" }),

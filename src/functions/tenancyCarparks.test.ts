@@ -270,8 +270,10 @@ describe("upsertCarpark", () => {
   });
 
   it("inserts a new carpark when it does not yet exist", async () => {
-    // SELECT TOP 1 → empty (no existing), INSERT, SELECT back
+    // lock by id → none, identifier clash → none, id clash → none, INSERT, SELECT back
     db.executeQuery
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
@@ -299,8 +301,15 @@ describe("upsertCarpark", () => {
   });
 
   it("updates an existing carpark", async () => {
+    const existing = {
+      CarparkId: VALID_CARPARK_ID, BuildingId: 5, Type: "standard", Identifier: "B1-001", AllocationKind: "vacant",
+      TenantId: null, RentPerAnnum: 1200, Comments: null, CreatedAt: new Date("2026-01-01"), UpdatedAt: new Date("2026-01-01"),
+    };
+    // lock by id → found, identifier clash → none, read before, UPDATE, read after
     db.executeQuery
       .mockResolvedValueOnce([{ CarparkId: VALID_CARPARK_ID }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([existing])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
@@ -363,8 +372,9 @@ describe("upsertCarparksBulk", () => {
   });
 
   it("returns per-row results for a valid bulk insert", async () => {
-    // Each upsertCarparkRow: SELECT TOP 1, INSERT/UPDATE, SELECT back ← 3 calls
+    // Each created row: identifier clash, id clash, INSERT, SELECT back
     db.executeQuery
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
@@ -399,6 +409,7 @@ describe("upsertCarparksBulk", () => {
   it("records validation failures per-row without aborting the batch", async () => {
     // One valid + one invalid (missing CarparkId)
     db.executeQuery
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
