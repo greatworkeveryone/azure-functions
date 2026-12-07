@@ -15,8 +15,8 @@ const SRC = join(ROOT, "src");
 // file → number of reads that may see archived rows, and why.
 const SEES_ARCHIVED: Record<string, { count: number; why: string }> = {
   "src/functions/tenancy.ts": {
-    count: 7,
-    why: "upsertOccupancy's cell check and upsertCarpark's identifier check (to refuse an archived cell or bay), the stored row read back by id after each upsert, the two 'with archived' lists behind includeArchived, and createTenantNote's read-back of the note it just wrote",
+    count: 8,
+    why: "upsertOccupancy's cell check and upsertCarpark's identifier check (to refuse an archived cell or bay), upsertCarpark's read of the bay by id under lock before an edit (to refuse an archived bay and check its version; 7 Dec 2026), the stored row read back by id after each upsert, the two 'with archived' lists behind includeArchived, and createTenantNote's read-back of the note it just wrote",
   },
   "src/tenant-notes.ts": { count: 2, why: "archive / restore read the note by id under lock, whatever its state, and the Archived view reads archived notes on purpose" },
   "src/tenancy-parts-archive.ts": { count: 2, why: "archive / restore read the row by id under lock, whatever its state" },
