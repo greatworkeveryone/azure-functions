@@ -27,7 +27,7 @@ import { MANAGE_SERVICE_SCHEDULES_ROLES } from "../facilitiesRoles";
 import { resolveLedgerActor } from "../ledger/actor";
 import { planNextDue } from "../serviceScheduleRefs";
 import { loadImportLookups, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, readImportRows, rowToInput } from "../serviceScheduleImport";
-import { addImportItem, createImportRecord, findLivePriorImport, IMPORT_RUN_NOTE, sha256Of } from "../serviceScheduleImportStore";
+import { addImportItem, createImportRecord, findLivePriorImport, IMPORT_HISTORY_MISSING_NOTE, IMPORT_RUN_NOTE, lookupPriorImport, sha256Of } from "../serviceScheduleImportStore";
 import { insertRun } from "../serviceScheduleRuns";
 import { insertSchedule, loadScheduleNaturalKeys, lockServiceScheduleImport, scheduleNaturalKey } from "../serviceScheduleWrite";
 import { XlsxRejectedError } from "../xlsx-safe";
@@ -102,16 +102,24 @@ export async function importServiceSchedules(request: HttpRequest, context: Invo
     if (dryRun) {
       const { fresh, skipped } = split(await loadScheduleNaturalKeys(conn));
       const preview = fresh.map((item) => ({ building: item.buildingName, name: item.input.name, nextDue: item.nextDue, row: item.row }));
-      const previousImport = await findLivePriorImport(conn, sha256);
-      return { jsonBody: { created: 0, duplicatesSkipped: skipped.length, preview, previousImport }, status: 200 };
+      const lookup = await lookupPriorImport(conn, sha256);
+      if (!lookup.available) {
+        context.warn("importServiceSchedules: the import history tables (migration 210) are missing; previewing without history");
+        return { jsonBody: { created: 0, duplicatesSkipped: skipped.length, importHistoryAvailable: false, importHistoryNote: IMPORT_HISTORY_MISSING_NOTE, preview, previousImport: null }, status: 200 };
+      }
+      return { jsonBody: { created: 0, duplicatesSkipped: skipped.length, preview, previousImport: lookup.prior }, status: 200 };
     }
+
+    // Before migration 210 is applied the import works as it did before it: no history, no same-file refusal.
+    const historyOk = (await lookupPriorImport(conn, sha256)).available;
+    if (!historyOk) context.warn("importServiceSchedules: the import history tables (migration 210) are missing; importing without history");
 
     const outcome = await inTransaction(conn, async () => {
       const actor = await resolveLedgerActor(request, conn);
       if (!actor) return txFail(unauthorizedResponse());
       await lockServiceScheduleImport(conn);
       // Checked behind the lock, so two copies of one file sent together cannot both pass.
-      const previous = await findLivePriorImport(conn, sha256);
+      const previous = historyOk ? await findLivePriorImport(conn, sha256) : null;
       if (previous) {
         return txFail({
           jsonBody: {
@@ -124,12 +132,12 @@ export async function importServiceSchedules(request: HttpRequest, context: Invo
       }
       const { fresh, skipped } = split(await loadScheduleNaturalKeys(conn));
       const caller = { id: auth.caller.oid, name: auth.caller.name };
-      const importId = fresh.length === 0
+      const importId = fresh.length === 0 || !historyOk
         ? null
         : await createImportRecord(conn, { caller, created: fresh.length, fileName: file.name || "schedules.xlsx", rowCount: rows.length, sha256, skipped: skipped.length });
       for (const item of fresh) {
         const schedule = await insertSchedule(conn, item.input, item.nextDue, auth.caller.name, actor, today);
-        await addImportItem(conn, importId as number, schedule.serviceScheduleId);
+        if (importId !== null) await addImportItem(conn, importId, schedule.serviceScheduleId);
         // The last service from the spreadsheet becomes history (UX review E3).
         if (item.lastServiced) {
           await insertRun(conn, {
@@ -144,7 +152,7 @@ export async function importServiceSchedules(request: HttpRequest, context: Invo
           });
         }
       }
-      return txOk({ created: fresh.length, duplicatesSkipped: skipped.length, importId });
+      return txOk({ created: fresh.length, duplicatesSkipped: skipped.length, importId, ...(historyOk ? {} : { importHistoryAvailable: false, importHistoryNote: IMPORT_HISTORY_MISSING_NOTE }) });
     });
     if (!outcome.ok) return outcome.response;
     return { jsonBody: outcome.value, status: 200 };

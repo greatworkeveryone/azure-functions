@@ -7,6 +7,7 @@
 
 import { createHash } from "node:crypto";
 import { TYPES, type Connection } from "tedious";
+import { todayInDarwin } from "./darwinDate";
 import { executeQuery, type SqlParam } from "./db";
 import { record, type LedgerActor } from "./ledger";
 import { fetchSchedule, scheduleRowToApi, scheduleSnapshot } from "./serviceSchedules";
@@ -19,6 +20,21 @@ export interface Caller { id: string; name: string }
 export const IMPORT_RUN_NOTE = "Last service, from the import";
 
 export const sha256Of = (buffer: Buffer): string => createHash("sha256").update(buffer).digest("hex");
+
+/** SQL Server error 208 (invalid object name) naming one of the import history tables: migration 210 is not applied here. */
+export function isMissingImportHistory(error: unknown): boolean {
+  const e = error as { message?: unknown; number?: unknown } | null;
+  return e?.number === 208 && /ServiceScheduleImport/i.test(String(e.message ?? ""));
+}
+
+export const IMPORT_HISTORY_MISSING_NOTE =
+  "Import history isn't set up on this database yet, so this file was not checked against earlier imports and the import cannot be undone from the screen.";
+
+/** The plain 503 for undo, put-back and the history list when migration 210 is missing. */
+export const importHistoryUnavailable = (): { jsonBody: { code: string; error: string }; status: 503 } => ({
+  jsonBody: { code: "IMPORT_HISTORY_UNAVAILABLE", error: "Import history isn't available yet: the database update for it hasn't been applied. Ask an admin to apply it." },
+  status: 503,
+});
 
 const toIso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
 const isoOrNull = (v: unknown): string | null => (v == null ? null : toIso(v));
@@ -42,12 +58,24 @@ export async function findLivePriorImport(connection: Connection, sha256: string
     `SELECT TOP 1 Id, FileName, ImportedAt, ImportedByName
        FROM dbo.ServiceScheduleImports
       WHERE FileSha256 = @Sha
-        AND EXISTS (SELECT 1 FROM dbo.ServiceScheduleImportItems i WHERE i.ImportId = ServiceScheduleImports.Id AND i.UndoneAt IS NULL)
+        AND EXISTS (SELECT 1 FROM dbo.ServiceScheduleImportItems i
+                      JOIN dbo.ServiceSchedules sc ON sc.ServiceScheduleId = i.ServiceScheduleId
+                     WHERE i.ImportId = ServiceScheduleImports.Id AND i.UndoneAt IS NULL AND sc.ArchivedAt IS NULL)
       ORDER BY ImportedAt DESC, Id DESC`,
     [{ name: "Sha", type: TYPES.Char, value: sha256 }],
   );
   const r = rows[0];
   return r ? { fileName: String(r.FileName), importId: r.Id, importedAt: toIso(r.ImportedAt), importedByName: String(r.ImportedByName) } : null;
+}
+
+/** findLivePriorImport, or "unavailable" when the history tables are missing (and only then). */
+export async function lookupPriorImport(connection: Connection, sha256: string): Promise<{ available: true; prior: PriorImport | null } | { available: false }> {
+  try {
+    return { available: true, prior: await findLivePriorImport(connection, sha256) };
+  } catch (error) {
+    if (isMissingImportHistory(error)) return { available: false };
+    throw error;
+  }
 }
 
 export async function createImportRecord(
@@ -113,10 +141,10 @@ export function undoBlocker(e: EvidenceRow): LeftAloneReason | null {
 const RUN_COUNTS = `
   (SELECT COUNT(*) FROM dbo.ServiceScheduleRuns r WHERE r.ServiceScheduleId = s.ServiceScheduleId AND r.JobId IS NOT NULL) AS JobRuns,
   (SELECT COUNT(*) FROM dbo.ServiceScheduleRuns r WHERE r.ServiceScheduleId = s.ServiceScheduleId AND r.JobId IS NULL
-      AND NOT (r.Outcome = N'recorded' AND r.Note = @ImportRunNote)) AS OtherRuns`;
+      AND NOT (r.Outcome = N'recorded' AND ISNULL(r.Note, N'') = @ImportRunNote)) AS OtherRuns`;
 const NO_RUNS = `
   NOT EXISTS (SELECT 1 FROM dbo.ServiceScheduleRuns r WHERE r.ServiceScheduleId = s.ServiceScheduleId
-      AND (r.JobId IS NOT NULL OR NOT (r.Outcome = N'recorded' AND r.Note = @ImportRunNote)))`;
+      AND (r.JobId IS NOT NULL OR NOT (r.Outcome = N'recorded' AND ISNULL(r.Note, N'') = @ImportRunNote)))`;
 const noteParam: SqlParam = { name: "ImportRunNote", type: TYPES.NVarChar, value: IMPORT_RUN_NOTE };
 
 const asEvidence = (r: any): EvidenceRow => ({
@@ -156,14 +184,18 @@ export interface ServiceScheduleImportSummary {
   /** What an undo would do right now, so the confirm can say so: how many it would archive, and which it would leave. */
   wouldArchive: number;
   wouldLeave: LeftAlone[];
+  /** Put-back confirm: how many of the schedules a put-back would restore have a NextDue already in the past, so jobs would be raised at once. Dates are not changed. */
+  wouldBeOverdueOnPutBack: number;
 }
 
-export async function listScheduleImports(connection: Connection): Promise<ServiceScheduleImportSummary[]> {
+export async function listScheduleImports(connection: Connection, today: string = todayInDarwin()): Promise<ServiceScheduleImportSummary[]> {
   const rows = await executeQuery(
     connection,
     `SELECT TOP 200 Id, FileName, [RowCount] AS RowCnt, CreatedCount, SkippedCount, ImportedByName, ImportedAt,
             UndoneAt, UndoneByName, RedoneAt, RedoneByName,
-            (SELECT COUNT(*) FROM dbo.ServiceScheduleImportItems i WHERE i.ImportId = ServiceScheduleImports.Id AND i.UndoneAt IS NULL) AS LiveItems,
+            (SELECT COUNT(*) FROM dbo.ServiceScheduleImportItems i
+               JOIN dbo.ServiceSchedules sc ON sc.ServiceScheduleId = i.ServiceScheduleId
+              WHERE i.ImportId = ServiceScheduleImports.Id AND i.UndoneAt IS NULL AND sc.ArchivedAt IS NULL) AS LiveItems,
             (SELECT COUNT(*) FROM dbo.ServiceScheduleImportItems i WHERE i.ImportId = ServiceScheduleImports.Id AND i.UndoneAt IS NOT NULL) AS UndoneItems
      FROM dbo.ServiceScheduleImports ORDER BY ImportedAt DESC, Id DESC`,
     [],
@@ -185,6 +217,16 @@ export async function listScheduleImports(connection: Connection): Promise<Servi
       ORDER BY i.ImportId, s.ServiceScheduleId`,
     [noteParam],
   );
+  // What a put-back would bring back already due: only schedules it could restore (still as the undo left them).
+  const overdueRows = await executeQuery(
+    connection,
+    `SELECT i.ImportId, COUNT(*) AS OverdueCount
+       FROM dbo.ServiceScheduleImportItems i
+       JOIN dbo.ServiceSchedules s ON s.ServiceScheduleId = i.ServiceScheduleId
+      WHERE i.UndoneAt IS NOT NULL AND s.ArchivedAt IS NOT NULL AND s.RowVersion = i.UndoneVersion AND s.NextDue < @Today
+      GROUP BY i.ImportId`,
+    [{ name: "Today", type: TYPES.Date, value: today }],
+  );
   return rows.map((r: any): ServiceScheduleImportSummary => {
     const undone = r.UndoneAt != null;
     const archivedByUndo = Number(r.UndoneItems) || 0;
@@ -201,7 +243,7 @@ export async function listScheduleImports(connection: Connection): Promise<Servi
       })),
       archivedByUndo,
       canRedo: archivedByUndo > 0,
-      canUndo: (Number(r.LiveItems) || 0) > 0,
+      canUndo: (Number(r.LiveItems) || 0) > 0 && wouldArchive > 0,
       createdCount: r.CreatedCount,
       fileName: r.FileName,
       id: r.Id,
@@ -215,6 +257,7 @@ export async function listScheduleImports(connection: Connection): Promise<Servi
       undoneAt: undone ? toIso(r.UndoneAt) : null,
       undoneByName: r.UndoneByName ?? null,
       wouldArchive,
+      wouldBeOverdueOnPutBack: Number(overdueRows.find((o: any) => o.ImportId === r.Id)?.OverdueCount) || 0,
       wouldLeave,
     };
   });

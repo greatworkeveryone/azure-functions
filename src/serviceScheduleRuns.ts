@@ -70,8 +70,19 @@ function unitLabel(count: number, unit: IntervalUnit): string {
   return count === 1 ? `every ${singular}` : `every ${count} ${unit}`;
 }
 
-/** Creates the maintenance job for one due date, links the asset, records the run. Caller owns the transaction. */
-export async function createScheduledJob(connection: Connection, schedule: ScheduleApi, due: string, actorName: string): Promise<number> {
+/**
+ * Creates the maintenance job for one due date, links the asset, records the run. Caller owns the transaction.
+ * Returns null, writing nothing, when the schedule was archived or switched off after the due list was read: the
+ * lock below is the one an import undo takes, so an undo and a job cannot both win.
+ */
+export async function createScheduledJob(connection: Connection, schedule: ScheduleApi, due: string, actorName: string): Promise<number | null> {
+  const live = await executeQuery(
+    connection,
+    `SELECT ArchivedAt, Active FROM dbo.ServiceSchedules WITH (UPDLOCK, ROWLOCK) WHERE ServiceScheduleId = @LockId`,
+    [{ name: "LockId", type: TYPES.Int, value: schedule.serviceScheduleId }],
+  );
+  const row = live[0];
+  if (row && (row.ArchivedAt != null || row.Active === false || row.Active === 0)) return null;
   const target = scheduleTarget(schedule);
   const description = [
     `Recurring service, ${unitLabel(schedule.intervalCount, schedule.intervalUnit)}, due ${due.split("-").reverse().join("/")}.`,

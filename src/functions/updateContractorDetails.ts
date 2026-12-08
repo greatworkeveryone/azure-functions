@@ -114,6 +114,8 @@ export async function updateContractorDetails(request: HttpRequest, context: Inv
         actor,
         after: contactChanged ? { ...input.details, contactHeldForSecondPerson: true } : input.details,
         before: beforeDetails,
+        // The sync holds an edit that never reached myBuildings (contractorSyncHold.ts). A failed push rolls this row back.
+        computed: { myBuildingsPushed: pushEnabled() },
         subject: { id: input.contractorId, type: "contractor" },
       });
 

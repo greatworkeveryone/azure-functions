@@ -13,7 +13,7 @@ import { closeConnection, createRequestConnection } from "./db";
 import { resolveLedgerActor } from "./ledger/actor";
 import { checkRateLimit } from "./rateLimit";
 import { tooManyRequests } from "./rateLimitResponse";
-import { redoScheduleImport, undoScheduleImport } from "./serviceScheduleImportStore";
+import { importHistoryUnavailable, isMissingImportHistory, redoScheduleImport, undoScheduleImport } from "./serviceScheduleImportStore";
 import { lockServiceScheduleImport } from "./serviceScheduleWrite";
 
 export async function runImportRollback(
@@ -51,6 +51,10 @@ export async function runImportRollback(
     });
     return outcome.ok ? outcome.value : outcome.response;
   } catch (error) {
+    if (isMissingImportHistory(error)) {
+      context.warn(`${mode}ServiceScheduleImport: the import history tables (migration 210) are missing`);
+      return importHistoryUnavailable();
+    }
     context.error(`${mode}ServiceScheduleImport failed:`, errorMessage(error));
     return errorResponse(mode === "undo" ? "Failed to undo the import" : "Failed to put the import back", error);
   } finally {
