@@ -100,6 +100,10 @@ it.each([
   "?from=2026-12-02&to=2026-12-01",
   "?format=csv",
   "?area=payroll",
+  "?subjectType=job",
+  "?subjectId=5",
+  "?subjectType=job%27%20OR%201=1&subjectId=5",
+  "?subjectType=Job&subjectId=5",
 ])("rejects malformed or unsupported filters %s", async (queryString) => {
   expect((await getAuditLog(req(queryString), context)).status).toBe(400);
   expect(query).not.toHaveBeenCalled();
@@ -178,5 +182,30 @@ describe("record names and search words", () => {
     await getAuditLog(req("?buildingId=5"), context);
     expect(query.mock.calls[0][1]).not.toContain("ActionLabels");
     expect(query.mock.calls[0][2]).toContainEqual(expect.objectContaining({ name: "Building", value: 5 }));
+  });
+});
+describe("record filter", () => {
+  it("binds the record as parameters and never puts it in the SQL text", async () => {
+    await getAuditLog(req("?subjectType=tenancy&subjectId=44"), context);
+    for (const call of query.mock.calls) {
+      expect(call[1]).toContain("SubjectType=@SubjectType AND SubjectId=@SubjectId");
+      expect(call[1]).not.toContain("44");
+      expect(call[2]).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "SubjectType", value: "tenancy" }),
+        expect.objectContaining({ name: "SubjectId", value: "44" }),
+      ]));
+    }
+  });
+  it("narrows the scoped feed and never changes what a Facilities reader may see", async () => {
+    await getAuditLog(req("?subjectType=job&subjectId=7"), context);
+    const sql = query.mock.calls[0][1];
+    expect(sql).toContain(AUDIT_UNION_SQL);
+    expect(query.mock.calls[0][2]).toContainEqual(expect.objectContaining({ name: "Full", value: false }));
+    expect(sql).toContain("JobId=TRY_CONVERT(INT,@SubjectId)");
+  });
+  it("a Facilities reader asking for a money record gets the same scoped feed, which holds none", async () => {
+    await getAuditLog(req("?subjectType=quote&subjectId=9"), context);
+    expect(query.mock.calls[0][2]).toContainEqual(expect.objectContaining({ name: "Full", value: false }));
+    expect(query.mock.calls[0][1]).toContain("l.FinancialImpact IS NULL");
   });
 });
