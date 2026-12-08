@@ -61,6 +61,7 @@ const FRONTEND_FEATURE_KEYS = [
   "leaseEvents", "libraryAsk",
   "maintenance",
   "maintenanceSpendReport",
+  "offlineInspections",
   "payroll",
   "procedures",
   "quotes",
