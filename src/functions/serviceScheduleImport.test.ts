@@ -71,6 +71,7 @@ beforeEach(() => {
     { match: /FROM dbo\.Assets WHERE ArchivedAt IS NULL AND AssetTag IS NOT NULL/, rows: [{ AssetId: 12, AssetTag: "CH-01", BuildingId: 1 }] },
     { match: /SELECT ContractorID, ContractorName FROM dbo\.Contractors/, rows: [{ ContractorID: 5, ContractorName: "Cool Air" }] },
     { match: /sp_getapplock/, rows: [{ LockResult: 0 }] },
+    { match: /INSERT INTO dbo\.ServiceScheduleImports\b/, rows: [{ Id: 3 }] },
     { match: INSERT, rows: () => [{ ServiceScheduleId: (id += 1) }] },
     { match: /WHERE s\.ServiceScheduleId = @Id/, rows: (params) => [scheduleRow({ ServiceScheduleId: params.Id })] },
     { match: /FROM dbo\.AppUsers WHERE EntraOid/, rows: [{ UserID: 9 }] },
@@ -107,7 +108,7 @@ describe("importServiceSchedules", () => {
     withExisting([EXISTING_CHILLER]);
     const response = await importServiceSchedules(upload(await workbook([ROW_CHILLER, ROW_LIGHTS])), context);
     expect(response.status).toBe(200);
-    expect(response.jsonBody).toEqual({ created: 1, duplicatesSkipped: 1 });
+    expect(response.jsonBody).toMatchObject({ created: 1, duplicatesSkipped: 1 });
     expect(callsMatching(db.executeQuery, INSERT)).toHaveLength(1);
     expect(callsMatching(db.executeQuery, /sp_getapplock/)).toHaveLength(1);
   });
@@ -115,14 +116,14 @@ describe("importServiceSchedules", () => {
   it("imports nothing the second time round", async () => {
     withExisting([EXISTING_CHILLER]);
     const response = await importServiceSchedules(upload(await workbook([ROW_CHILLER])), context);
-    expect(response.jsonBody).toEqual({ created: 0, duplicatesSkipped: 1 });
+    expect(response.jsonBody).toMatchObject({ created: 0, duplicatesSkipped: 1, importId: null });
     expect(callsMatching(db.executeQuery, INSERT)).toHaveLength(0);
     expect(callsMatching(db.executeQuery, /INSERT INTO dbo\.ServiceScheduleRuns/)).toHaveLength(0);
   });
 
   it("skips a repeat of the same row inside one file", async () => {
     const response = await importServiceSchedules(upload(await workbook([ROW_CHILLER, ROW_CHILLER])), context);
-    expect(response.jsonBody).toEqual({ created: 1, duplicatesSkipped: 1 });
+    expect(response.jsonBody).toMatchObject({ created: 1, duplicatesSkipped: 1 });
   });
 
   it("dry run reports duplicates and leaves them out of the preview", async () => {

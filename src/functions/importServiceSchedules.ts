@@ -10,6 +10,12 @@
 // contractor, interval, anchor date) already matches a live schedule, or an
 // earlier row of the file, is skipped and counted in duplicatesSkipped, so a
 // retry after a client timeout adds nothing. Imports run one at a time.
+//
+// History and undo (migration 210): an import that adds schedules is recorded (file name, SHA-256 of the file,
+// who and when) with each schedule it made and that schedule's RowVersion, in the same transaction. The same file
+// is refused (409 ALREADY_IMPORTED, naming the first import) while any schedule of that import has not been undone;
+// a dry run still previews and returns previousImport. Undo and put-back: undoServiceScheduleImport,
+// redoServiceScheduleImport; the list: getServiceScheduleImports. Response adds importId (null when nothing was added).
 
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import type { Connection } from "tedious";
@@ -21,6 +27,7 @@ import { MANAGE_SERVICE_SCHEDULES_ROLES } from "../facilitiesRoles";
 import { resolveLedgerActor } from "../ledger/actor";
 import { planNextDue } from "../serviceScheduleRefs";
 import { loadImportLookups, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, readImportRows, rowToInput } from "../serviceScheduleImport";
+import { addImportItem, createImportRecord, findLivePriorImport, IMPORT_RUN_NOTE, sha256Of } from "../serviceScheduleImportStore";
 import { insertRun } from "../serviceScheduleRuns";
 import { insertSchedule, loadScheduleNaturalKeys, lockServiceScheduleImport, scheduleNaturalKey } from "../serviceScheduleWrite";
 import { XlsxRejectedError } from "../xlsx-safe";
@@ -28,6 +35,7 @@ import type { ScheduleInput } from "../serviceSchedules";
 
 interface FileLike {
   arrayBuffer(): Promise<ArrayBuffer>;
+  name?: string;
   size: number;
 }
 
@@ -48,8 +56,10 @@ export async function importServiceSchedules(request: HttpRequest, context: Invo
   let connection: Connection | undefined;
   try {
     let rows;
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const sha256 = sha256Of(buffer);
     try {
-      rows = await readImportRows(Buffer.from(await file.arrayBuffer()));
+      rows = await readImportRows(buffer);
     } catch (error) {
       if (error instanceof XlsxRejectedError) return badRequest(error.message);
       throw error;
@@ -92,16 +102,34 @@ export async function importServiceSchedules(request: HttpRequest, context: Invo
     if (dryRun) {
       const { fresh, skipped } = split(await loadScheduleNaturalKeys(conn));
       const preview = fresh.map((item) => ({ building: item.buildingName, name: item.input.name, nextDue: item.nextDue, row: item.row }));
-      return { jsonBody: { created: 0, duplicatesSkipped: skipped.length, preview }, status: 200 };
+      const previousImport = await findLivePriorImport(conn, sha256);
+      return { jsonBody: { created: 0, duplicatesSkipped: skipped.length, preview, previousImport }, status: 200 };
     }
 
     const outcome = await inTransaction(conn, async () => {
       const actor = await resolveLedgerActor(request, conn);
       if (!actor) return txFail(unauthorizedResponse());
       await lockServiceScheduleImport(conn);
+      // Checked behind the lock, so two copies of one file sent together cannot both pass.
+      const previous = await findLivePriorImport(conn, sha256);
+      if (previous) {
+        return txFail({
+          jsonBody: {
+            code: "ALREADY_IMPORTED",
+            error: `This file was already imported by ${previous.importedByName}. Undo that import first if you want to import it again.`,
+            previousImport: previous,
+          },
+          status: 409,
+        });
+      }
       const { fresh, skipped } = split(await loadScheduleNaturalKeys(conn));
+      const caller = { id: auth.caller.oid, name: auth.caller.name };
+      const importId = fresh.length === 0
+        ? null
+        : await createImportRecord(conn, { caller, created: fresh.length, fileName: file.name || "schedules.xlsx", rowCount: rows.length, sha256, skipped: skipped.length });
       for (const item of fresh) {
         const schedule = await insertSchedule(conn, item.input, item.nextDue, auth.caller.name, actor, today);
+        await addImportItem(conn, importId as number, schedule.serviceScheduleId);
         // The last service from the spreadsheet becomes history (UX review E3).
         if (item.lastServiced) {
           await insertRun(conn, {
@@ -110,13 +138,13 @@ export async function importServiceSchedules(request: HttpRequest, context: Invo
             defectsPeriodId: null,
             due: item.lastServiced,
             jobId: null,
-            note: "Last service, from the import",
+            note: IMPORT_RUN_NOTE,
             outcome: "recorded",
             scheduleId: schedule.serviceScheduleId,
           });
         }
       }
-      return txOk({ created: fresh.length, duplicatesSkipped: skipped.length });
+      return txOk({ created: fresh.length, duplicatesSkipped: skipped.length, importId });
     });
     if (!outcome.ok) return outcome.response;
     return { jsonBody: outcome.value, status: 200 };

@@ -347,8 +347,8 @@ export const ACTION_ROLES = {
   },
   manageServiceSchedules: {
     gate: MANAGE_SERVICE_SCHEDULES_ROLES,
-    routes: ["saveMaintenanceCoverage", "saveContractorCoverage", "upsertServiceSchedule", "archiveServiceSchedule", "importServiceSchedules"],
-    why: "Add, edit, archive and import service schedules.",
+    routes: ["saveMaintenanceCoverage", "saveContractorCoverage", "upsertServiceSchedule", "archiveServiceSchedule", "importServiceSchedules", "getServiceScheduleImports", "undoServiceScheduleImport", "redoServiceScheduleImport"],
+    why: "Add, edit, archive and import service schedules, see the import history, undo an import and put it back.",
   },
   manageTestData: {
     gate: [A.ADMIN],
