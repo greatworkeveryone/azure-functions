@@ -142,9 +142,24 @@ describe("buildOverview: what moved", () => {
     expect(result.moved[0]).toMatchObject({ absenceKind: "planned", at: "2026-10-26T03:00:00.000Z", from: { name: "Fay Facilities", userId: 1 }, label: "Job #13", returnDate: "2026-11-02" });
   });
 
-  it("leaves out a dry run's rows, suggestions and keeps", async () => {
-    store.listRecentActions.mockResolvedValue([row({ dryRun: true }), row({ action: "suggested", coverActionId: 6 }), row({ action: "kept", coverActionId: 7 })]);
+  it("leaves out a dry run's rows and suggestions", async () => {
+    store.listRecentActions.mockResolvedValue([row({ dryRun: true }), row({ action: "suggested", coverActionId: 6 }), row({ action: "kept", coverActionId: 7, dryRun: true })]);
     expect((await buildOverview(conn, manager, view([]), "live")).moved).toEqual([]);
+  });
+
+  it("lists what a manager chose to keep, with who decided, so a decision visibly lands; it is not counted as moved", async () => {
+    store.listRecentActions.mockResolvedValue([
+      row({ action: "kept", actorKind: "user", actorName: "Max Manager", actorUserId: 2, coverActionId: 8, createdAt: new Date("2026-10-27T03:00:00Z"), toUserId: null }),
+      row({ coverActionId: 2 }),
+      row({ action: "kept", coverActionId: 9, fromUserId: 50 }),
+    ]);
+    const result = await buildOverview(conn, manager, view([]), "live");
+    expect(result.moved.map((entry) => [entry.coverActionId, entry.action, entry.to, entry.canTakeBack])).toEqual([
+      [8, "kept", null, false],
+      [2, "reassigned", { name: "Sam Facilities", userId: 7 }, true],
+    ]);
+    expect(result.moved[0].decidedBy).toEqual({ name: "Max Manager", userId: 2 });
+    expect(result.moved[1].decidedBy).toBeNull();
   });
 
   it("can not take back an approval notice, and names a person who has since left", async () => {
