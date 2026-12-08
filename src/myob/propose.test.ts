@@ -44,7 +44,7 @@ describe("propose", () => {
     ["a file switched off", () => (buildDraft.mockResolvedValue(draft("off")), propose({} as never, RAY, INPUT, CORRELATION, NOW))],
     ["a second open proposal", () => (store.proposalsForSubject.mockResolvedValue([{ operation: "orders.create", state: "proposed" }]), propose({} as never, RAY, INPUT, CORRELATION, NOW))],
     ["a proposal while one is being sent", () => (store.proposalsForSubject.mockResolvedValue([{ operation: "orders.create", state: "pushed" }]), propose({} as never, RAY, INPUT, CORRELATION, NOW))],
-    ["an unmapped contractor", () => (buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask Johanne to add ACME Air to the supplier export"], status: 409 }), propose({} as never, RAY, INPUT, CORRELATION, NOW))],
+    ["an unmapped contractor", () => (buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask the CFO to add ACME Air to the supplier export"], status: 409 }), propose({} as never, RAY, INPUT, CORRELATION, NOW))],
   ])("refuses %s with 409, recording nothing", async (_label, act) => {
     await expect((act as () => Promise<unknown>)()).rejects.toMatchObject({ status: 409 });
     expect(store.insertProposal).not.toHaveBeenCalled();
@@ -63,7 +63,7 @@ describe("propose", () => {
   });
 
   it("passes the plain reason for an unmapped contractor through", async () => {
-    buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask Johanne to add ACME Air to the supplier export"], status: 409 });
-    await expect(propose({} as never, RAY, INPUT, CORRELATION, NOW)).rejects.toMatchObject({ reasons: ["Ask Johanne to add ACME Air to the supplier export"] });
+    buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask the CFO to add ACME Air to the supplier export"], status: 409 });
+    await expect(propose({} as never, RAY, INPUT, CORRELATION, NOW)).rejects.toMatchObject({ reasons: ["Ask the CFO to add ACME Air to the supplier export"] });
   });
 });

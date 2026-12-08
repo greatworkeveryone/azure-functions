@@ -60,7 +60,7 @@ export const AUDIT_UNION_SQL = `
  UNION ALL
  SELECT CONCAT('people:',AuditId),CreatedAt,ActorName,CONCAT(Subject,'.',Action),'people',Subject,CONVERT(NVARCHAR(128),SubjectId),NULL,NULL FROM dbo.PeopleWorkflowAudit WHERE @Full=1
  UNION ALL
- SELECT CONCAT('inspection:',o.OpId),o.AppliedAt,CAST(NULL AS NVARCHAR(200)),CONCAT('inspection.',o.OpType),'inspections','inspection',CONVERT(NVARCHAR(128),o.InspectionId),i.BuildingId,NULL FROM dbo.InspectionOperationLog o JOIN dbo.Inspections i ON i.Id=o.InspectionId
+ SELECT CONCAT('inspection:',o.OpId),o.AppliedAt,o.ActorName,CONCAT('inspection.',o.OpType),'inspections','inspection',CONVERT(NVARCHAR(128),o.InspectionId),i.BuildingId,NULL FROM dbo.InspectionOperationLog o JOIN dbo.Inspections i ON i.Id=o.InspectionId
  UNION ALL
  SELECT CONCAT('event:',a.EntryId),a.CreatedAt,a.ActorName,CONCAT('event.',a.EntryType),'events','event',CONVERT(NVARCHAR(128),a.EventId),a.BuildingId,NULL FROM dbo.MajorEventEntries a JOIN dbo.MajorEvents e ON e.EventId=a.EventId WHERE @Full=1 OR (e.Domain='operational' AND e.Audience IN (SELECT [value] FROM OPENJSON(@EventAudiences)))
  UNION ALL

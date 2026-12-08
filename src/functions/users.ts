@@ -35,7 +35,8 @@ import { errorMessage } from "../errorMessage";
 // Returns the active users for pickers and the Users page. Admins and directors are also
 // sent the pending invitees (EntraOid null, status 'pending'); the frontend's useAppUsers
 // drops those before any picker sees them, and only the Users page shows them.
-// Requires any authenticated caller.
+// Requires any authenticated caller. Deactivated people are listed only when a caller who may manage users
+// (admin, director) asks with ?includeInactive=1, so the Users page can give access back; every row says isActive.
 
 const VIEW_USERS_ROLES = [
   AppRole.ADMIN,
@@ -61,6 +62,9 @@ export async function getAppUsers(
   const canManage =
     callerRoles.includes(AppRole.ADMIN) || callerRoles.includes(AppRole.DIRECTOR);
 
+  // Opt-in, and only for the roles that may manage users: for anyone else the flag is ignored.
+  const includeInactive = canManage && request.query?.get("includeInactive") === "1";
+
   const callerOid = canManage ? ((await verifiedIdentityFromRequest(request).catch(() => null))?.oid ?? "") : "";
 
   let connection;
@@ -70,16 +74,19 @@ export async function getAppUsers(
     const rows = canManage
       ? await executeQuery(
           connection,
-          `SELECT u.UserID, u.DisplayName, u.Email, u.Role, u.InvitedAt,
+          `SELECT u.UserID, u.DisplayName, u.Email, u.Role, u.InvitedAt, u.IsActive,
                   CASE WHEN u.EntraOid IS NULL THEN 'pending' ELSE 'active' END AS Status,
                   g.GrantID, g.RequestedRole, g.RequestedByName, g.RequestedAt,
                   CASE WHEN g.RequestedByOid = @CallerOid THEN 1 ELSE 0 END AS RequestedByMe,
                   CASE WHEN u.EntraOid IS NOT NULL AND u.EntraOid = @CallerOid THEN 1 ELSE 0 END AS IsMe
            FROM dbo.AppUsers u
            LEFT JOIN dbo.PendingRoleGrants g ON g.TargetUserID = u.UserID AND g.Status = N'pending'
-           WHERE u.IsActive = 1
+           WHERE (u.IsActive = 1 OR @IncludeInactive = 1)
            ORDER BY Status DESC, u.DisplayName ASC`,
-          [{ name: "CallerOid", type: TYPES.NVarChar, value: callerOid }],
+          [
+            { name: "CallerOid", type: TYPES.NVarChar, value: callerOid },
+            { name: "IncludeInactive", type: TYPES.Bit, value: includeInactive },
+          ],
         )
       : await executeQuery(
           connection,
@@ -97,6 +104,7 @@ export async function getAppUsers(
           displayName: r.DisplayName as string,
           email: r.Email as string,
           role: (r.Role as string | null) ?? null,
+          isActive: r.IsActive !== false,
           status: canManage ? (r.Status as "active" | "pending") : "active",
           invitedAt: canManage ? ((r.InvitedAt as string | null) ?? null) : null,
           pendingGrant:

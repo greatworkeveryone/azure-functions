@@ -29,7 +29,7 @@ export async function resolveMapping(connection: Connection, facts: SubjectFacts
       WHERE b.BuildingID = @BuildingID`,
     [p("BuildingID", TYPES.Int, facts.buildingId)],
   );
-  if (!files[0]) return { ok: false, reasons: [`Building ${facts.buildingId} isn't mapped to a MYOB company file. Ask Johanne to map it.`] };
+  if (!files[0]) return { ok: false, reasons: [`Building ${facts.buildingId} isn't mapped to a MYOB company file. Ask the CFO to map it.`] };
   const fileId = String(files[0].CompanyFileId).toLowerCase();
   const mode = isMyobFileMode(files[0].Mode) ? files[0].Mode : "off";
   const fileName = (files[0].Name as string | null) ?? `Company file ${fileId.slice(0, 8)}`;
@@ -44,7 +44,7 @@ export async function resolveMapping(connection: Connection, facts: SubjectFacts
       )
     : [];
   const supplier = supplierRows[0];
-  if (!supplier) reasons.push(`Ask Johanne to add ${facts.contractorName ?? "this contractor"} to the supplier export`);
+  if (!supplier) reasons.push(`Ask the CFO to add ${facts.contractorName ?? "this contractor"} to the supplier export`);
 
   const accountRows = facts.chargeCode
     ? await executeQuery(
@@ -56,11 +56,11 @@ export async function resolveMapping(connection: Connection, facts: SubjectFacts
     : [];
   const account = accountRows[0];
   if (!facts.chargeCode) reasons.push("Choose a charge code on the purchase order first");
-  else if (!account) reasons.push(`Ask Johanne to map charge code ${facts.chargeCode} to a MYOB account in ${fileName}`);
+  else if (!account) reasons.push(`Ask the CFO to map charge code ${facts.chargeCode} to a MYOB account in ${fileName}`);
 
   const taxUid = (account?.TaxCodeUid as string | null) ?? (supplier?.TaxCodeUid as string | null) ?? null;
   const taxCode = (account?.TaxCodeUid ? account?.TaxCode : supplier?.TaxCode) as string | null | undefined;
-  if (supplier && account && !taxUid) reasons.push(`Ask Johanne for ${String(supplier.SupplierName)}'s default tax code`);
+  if (supplier && account && !taxUid) reasons.push(`Ask the CFO for ${String(supplier.SupplierName)}'s default tax code`);
 
   if (reasons.length > 0 || !supplier || !account || !taxUid) return { ok: false, reasons };
   const label = [account.AccountDisplayId, account.AccountName].filter(Boolean).join(" ") || String(account.AccountUid);

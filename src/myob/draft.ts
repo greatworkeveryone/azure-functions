@@ -63,7 +63,7 @@ export async function buildDraft(connection: Connection, input: DraftInput): Pro
   if (!facts) return refuse(404, "That record no longer exists");
   if (facts.notReady) return refuse(409, facts.notReady);
   if (facts.reference && facts.reference.length > MYOB_NUMBER_MAX) {
-    return refuse(409, `Reference code missing: ${facts.reference} is longer than MYOB's ${MYOB_NUMBER_MAX} characters. Ask Johanne for the building's code.`);
+    return refuse(409, `Reference code missing: ${facts.reference} is longer than MYOB's ${MYOB_NUMBER_MAX} characters. Ask the CFO for the building's code.`);
   }
   const mapped = await resolveMapping(connection, facts);
   if (!mapped.ok) return refuse(409, ...mapped.reasons);

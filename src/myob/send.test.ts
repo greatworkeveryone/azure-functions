@@ -90,7 +90,7 @@ describe("approve (inside Floorplan, before any MYOB call)", () => {
     ["a preview whose hash no longer matches the record", () => send(JOHANNE, { payloadHash: "other" }), 409],
     ["a preview more than 10 minutes old", () => send(JOHANNE, { previewedAt: new Date("2026-10-13T23:50:00Z") }), 409],
     ["a file set to read only", () => (buildDraft.mockResolvedValue(draft({ mapping: { companyFile: { id: CF, mode: "read", name: "Demo" } } })), send()), 409],
-    ["an unmapped record", () => (buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask Johanne to add ACME to the supplier export"], status: 409 }), send()), 409],
+    ["an unmapped record", () => (buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask the CFO to add ACME to the supplier export"], status: 409 }), send()), 409],
   ])("refuses %s, sending nothing", async (_label, act, status) => {
     await expect((act as () => Promise<unknown>)()).rejects.toMatchObject({ status });
     expect(pushApproved).not.toHaveBeenCalled();
