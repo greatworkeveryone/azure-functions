@@ -50,6 +50,7 @@ const VERSION = Buffer.from([0, 0, 0, 0, 0, 0, 0, 7]);
 const ARCHIVE_UPDATE = /UPDATE s\s+SET ArchivedAt = @Now/;
 const RESTORE_UPDATE = /UPDATE s\s+SET ArchivedAt = NULL/;
 const IMPORT_ROW_INSERT = /INSERT INTO dbo\.ServiceScheduleImports\b/;
+const INSERT_SCHEDULE = /INSERT INTO dbo\.ServiceSchedules\b/;
 const ITEM_INSERT = /INSERT INTO dbo\.ServiceScheduleImportItems/;
 const ACTION_INSERT = /INSERT INTO dbo\.ServiceScheduleImportActions/;
 
@@ -295,6 +296,66 @@ describe("importServiceSchedules records the import", () => {
     expect(response.status).toBe(200);
     expect(response.jsonBody).toMatchObject({ previousImport: { importId: 3 } });
   });
+
+  it("the same-file check counts only schedules that are still live (D3)", async () => {
+    routeImport([]);
+    await importServiceSchedules(await upload([CHILLER]), context);
+    const check = db.executeQuery.mock.calls.map((c: unknown[]) => String(c[1])).find((q: string) => /FileSha256 = @Sha/.test(q)) ?? "";
+    expect(check).toMatch(/sc\.ArchivedAt IS NULL/);
+  });
+
+  describe("when the history tables are missing (D2)", () => {
+    const missing = Object.assign(new Error("Invalid object name 'dbo.ServiceScheduleImports'."), { number: 208 });
+    const routeWithoutHistory = () => {
+      routeImport([]);
+      const original = db.executeQuery.getMockImplementation() as (...args: unknown[]) => Promise<unknown>;
+      db.executeQuery.mockImplementation(async (conn: unknown, sql: string, params?: unknown) => {
+        if (/FROM dbo\.ServiceScheduleImports\b[^]*FileSha256 = @Sha/.test(sql)) throw missing;
+        return original(conn, sql, params);
+      });
+    };
+
+    it("the real import works as before: no history written, no same-file refusal, and the response says so", async () => {
+      routeWithoutHistory();
+      const response = await importServiceSchedules(await upload([CHILLER]), context);
+      expect(response.status).toBe(200);
+      expect(response.jsonBody).toMatchObject({ created: 1, importHistoryAvailable: false, importId: null, importHistoryNote: expect.stringMatching(/history/i) });
+      expect(callsMatching(db.executeQuery, INSERT_SCHEDULE)).toHaveLength(1);
+      expect(callsMatching(db.executeQuery, IMPORT_ROW_INSERT)).toHaveLength(0);
+      expect(callsMatching(db.executeQuery, ITEM_INSERT)).toHaveLength(0);
+    });
+
+    it("the preview still previews", async () => {
+      routeWithoutHistory();
+      const request = await upload([CHILLER]);
+      (request as unknown as { query: URLSearchParams }).query = new URLSearchParams({ dryRun: "true" });
+      const response = await importServiceSchedules(request, context);
+      expect(response.status).toBe(200);
+      expect(response.jsonBody).toMatchObject({ importHistoryAvailable: false, previousImport: null, preview: [expect.objectContaining({ name: "Six-monthly chiller service" })] });
+    });
+
+    it("undo, put-back and the list answer 503 with a plain message, and write nothing", async () => {
+      routeQueries(db.executeQuery, [
+        { match: /FROM dbo\.ServiceScheduleImports\b/, throws: missing },
+        { match: /sp_getapplock/, rows: [{ LockResult: 0 }] },
+        { match: /FROM dbo\.AppUsers WHERE EntraOid/, rows: [{ UserID: 9 }] },
+      ]);
+      for (const response of [
+        await getServiceScheduleImports(get({}), context),
+        await undoServiceScheduleImport(post({ importId: 7 }), context),
+        await redoServiceScheduleImport(post({ importId: 7 }), context),
+      ]) {
+        expect(response.status).toBe(503);
+        expect(response.jsonBody).toMatchObject({ code: "IMPORT_HISTORY_UNAVAILABLE", error: expect.stringMatching(/history isn't available/) });
+      }
+      expect(db.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it("a missing object that is not an import history table is still an error", async () => {
+      routeQueries(db.executeQuery, [{ match: /FROM dbo\.ServiceScheduleImports\b/, throws: Object.assign(new Error("Invalid object name 'dbo.Buildings'."), { number: 208 }) }]);
+      expect((await getServiceScheduleImports(get({}), context)).status).toBe(500);
+    });
+  });
 });
 
 describe("getServiceScheduleImports", () => {
@@ -314,6 +375,53 @@ describe("getServiceScheduleImports", () => {
     expect((imports[0].wouldLeave as Array<{ reason: string }>)[0].reason).toBe("edited");
     auth.requireRole.mockResolvedValueOnce({ jsonBody: { error: "Forbidden" }, status: 403 });
     expect((await getServiceScheduleImports(get({}), context)).status).toBe(403);
+  });
+
+  const importRow = { CreatedCount: 2, FileName: "a.xlsx", Id: 7, ImportedAt: new Date("2026-12-07T01:00:00Z"), ImportedByName: "Simone", RowCnt: 2, SkippedCount: 0 };
+
+  it("an import whose schedules are all archived is not undoable, and the same file is not held for good (D3)", async () => {
+    routeQueries(db.executeQuery, [
+      { match: /SameVersion/, rows: [evidence(21, { ArchivedAt: at("2026-12-01") })].map((r) => ({ ImportId: 7, ...r })) },
+      { match: /FROM dbo\.ServiceScheduleImports\b[^]*ORDER BY/, rows: [{ ...importRow, LiveItems: 0, UndoneAt: null, UndoneItems: 0 }] },
+      { match: /FROM dbo\.ServiceScheduleImportActions/, rows: [] },
+    ]);
+    const { imports } = (await getServiceScheduleImports(get({}), context)).jsonBody as { imports: Array<Record<string, unknown>> };
+    expect(imports[0]).toMatchObject({ canUndo: false, wouldArchive: 0 });
+    const sql = db.executeQuery.mock.calls.map((c: unknown[]) => String(c[1]));
+    expect(sql.find((q) => /AS LiveItems/.test(q))).toMatch(/sc\.ArchivedAt IS NULL/);
+  });
+
+  it("an import with a live untouched schedule is still undoable", async () => {
+    routeQueries(db.executeQuery, [
+      { match: /SameVersion/, rows: [evidence(21)].map((r) => ({ ImportId: 7, ...r })) },
+      { match: /FROM dbo\.ServiceScheduleImports\b[^]*ORDER BY/, rows: [{ ...importRow, LiveItems: 1, UndoneAt: null, UndoneItems: 0 }] },
+      { match: /FROM dbo\.ServiceScheduleImportActions/, rows: [] },
+    ]);
+    const { imports } = (await getServiceScheduleImports(get({}), context)).jsonBody as { imports: Array<Record<string, unknown>> };
+    expect(imports[0]).toMatchObject({ canUndo: true, wouldBeOverdueOnPutBack: 0 });
+  });
+
+  it("a recorded run with no note counts as a run (D4)", async () => {
+    routeQueries(db.executeQuery, [
+      { match: /FROM dbo\.ServiceScheduleImports\b[^]*ORDER BY/, rows: [{ ...importRow, LiveItems: 1, UndoneAt: null, UndoneItems: 0 }] },
+    ]);
+    await getServiceScheduleImports(get({}), context);
+    const sql = db.executeQuery.mock.calls.map((c: unknown[]) => String(c[1])).find((q) => /AS OtherRuns/.test(q)) ?? "";
+    expect(sql).toMatch(/ISNULL\(r\.Note, N''\) = @ImportRunNote/);
+    expect(sql).not.toMatch(/r\.Note = @ImportRunNote/);
+  });
+
+  it("the put-back confirm says how many restored schedules would be overdue at once; dates are not changed (D6)", async () => {
+    routeQueries(db.executeQuery, [
+      { match: /FROM dbo\.ServiceScheduleImports\b[^]*ORDER BY/, rows: [{ ...importRow, LiveItems: 0, UndoneAt: new Date("2026-12-02T00:00:00Z"), UndoneItems: 2 }] },
+      { match: /AS OverdueCount/, rows: [{ ImportId: 7, OverdueCount: 2 }] },
+      { match: /FROM dbo\.ServiceScheduleImportActions/, rows: [] },
+    ]);
+    const { imports } = (await getServiceScheduleImports(get({}), context)).jsonBody as { imports: Array<Record<string, unknown>> };
+    expect(imports[0]).toMatchObject({ canRedo: true, state: "undone", wouldBeOverdueOnPutBack: 2 });
+    const overdue = db.executeQuery.mock.calls.find((c: unknown[]) => /AS OverdueCount/.test(String(c[1])));
+    expect(String(overdue?.[1])).toMatch(/s\.NextDue < @Today/);
+    expect(callsMatching(db.executeQuery, /UPDATE/)).toHaveLength(0);
   });
 });
 

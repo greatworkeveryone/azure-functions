@@ -6,7 +6,7 @@ import { getCachedApprovalLimits } from "../approval-limits-db";
 import { SUBJECT_ELIGIBLE_ROLES, decideAuthority, toRoleLimits } from "../approvalAuthority";
 import { loadApprovalFacts, loadVarianceFacts, loadDirectorThreshold, resolveApprovalAuthority } from "../approvalAuthority-db";
 import { approvalOutcome, type ApprovalRefusalReason } from "../approvalOutcome";
-import { loadLimitMeta } from "../approvalLimitsMeta-db";
+import { loadLimitMeta, type LimitMeta } from "../approvalLimitsMeta-db";
 import { isTestJob } from "../testRecords";
 import {
   adminRefusal,
@@ -26,6 +26,7 @@ import { checkVariance, readVarianceBody, recordVariance, type RecordedVariance,
 import { raiseAttributionNotice } from "../approvalAttributionNotice";
 import { attributedApprovalEnabled } from "../attributedApproval";
 import { fetchInvoices, MyInvoice } from "../mybuildings-client";
+import { fullAuditAccess } from "../auditLog";
 import { AppRole, extractToken, requireRole, unauthorizedResponse, errorResponse, rolesForRequest, verifiedIdentityFromRequest } from "../auth";
 import { ACTION_ROLES } from "../action-roles";
 import { requireMoneyContext } from "../moneyGate";
@@ -1614,8 +1615,16 @@ async function getApprovalLimits(
     const limits = toRoleLimits(await getCachedApprovalLimits(connection));
     const sorted = limits.slice().sort((a, b) => a.role.localeCompare(b.role));
     // Beside each limit: who last changed it and when, and how many people hold the role. Read only.
-    const meta = await loadLimitMeta(connection, sorted.map((row) => row.role));
-    const approvalLimits = sorted.map((row) => ({ maxApprovalAmount: row.limit, roleName: row.role, ...meta.get(row.role) }));
+    // Only for readers who may change limits or read the full audit log (admin, CFO, director): to everyone else
+    // the fields are null, as the data was not theirs to see before.
+    const callerRoles = await rolesForRequest(request);
+    const mayChangeLimits = callerRoles.some((role) => role === AppRole.CFO || role === AppRole.DIRECTOR);
+    const showMeta = mayChangeLimits || fullAuditAccess(callerRoles);
+    const meta = showMeta ? await loadLimitMeta(connection, sorted.map((row) => row.role)) : new Map<string, LimitMeta>();
+    const approvalLimits = sorted.map((row) => ({
+      lastChangedAt: null, lastChangedBy: null, peopleCount: null,
+      maxApprovalAmount: row.limit, roleName: row.role, ...meta.get(row.role),
+    }));
     const directorThreshold = await loadDirectorThreshold(connection);
     const { effectiveDirectorThreshold } = decideAuthority(
       { amount: 0, buildingId: 0, subject: "invoice" },

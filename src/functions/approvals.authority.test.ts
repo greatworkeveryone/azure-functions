@@ -436,7 +436,7 @@ describe("getApprovalLimits", () => {
 
   it("says who last changed each limit and when, and how many people hold each role (read only)", async () => {
     rules(PROD_AFTER_121);
-    as("accounts");
+    as("cfo");
     mockSql([
       { match: /FROM dbo\.DecisionLedger/, rows: [{ ActorName: "Johanne Roe", OccurredAt: "2026-11-02T01:00:00.000Z", SubjectId: "accounts_manager" }] },
       { match: /FROM dbo\.AppUsers/, rows: [{ People: 3, Role: "Accounts_Manager" }, { People: 1, Role: "director" }] },
@@ -455,6 +455,23 @@ describe("getApprovalLimits", () => {
     // Reads only: nothing was written, and the limits themselves are unchanged.
     expect(ran(/\b(INSERT|UPDATE|DELETE|MERGE)\b/i)).toBe(false);
     expect(rows.find((r) => r.roleName === "accounts_manager")?.maxApprovalAmount).toBe(20000);
+  });
+
+  it("withholds who changed each limit and the headcounts from readers who cannot manage limits or read the full audit log", async () => {
+    rules(PROD_AFTER_121);
+    mockSql([
+      { match: /FROM dbo\.DecisionLedger/, rows: [{ ActorName: "Johanne Roe", OccurredAt: "2026-11-02T01:00:00.000Z", SubjectId: "accounts_manager" }] },
+      { match: /FROM dbo\.AppUsers/, rows: [{ People: 3, Role: "accounts_manager" }] },
+    ]);
+    for (const role of ["facilities", "accounts", "facilities_approval"]) {
+      as(role);
+      const res = await getApprovalLimits(makeRequest(undefined), ctx);
+      const rows = (res.jsonBody as { approvalLimits: Record<string, unknown>[] }).approvalLimits;
+      expect(rows.find((r) => r.roleName === "accounts_manager")).toMatchObject({ lastChangedAt: null, lastChangedBy: null, maxApprovalAmount: 20000, peopleCount: null });
+    }
+    expect(ran(/FROM dbo\.DecisionLedger|FROM dbo\.AppUsers/)).toBe(false);
+    as("admin");
+    expect(((await getApprovalLimits(makeRequest(undefined), ctx)).jsonBody as { approvalLimits: Record<string, unknown>[] }).approvalLimits.find((r) => r.roleName === "accounts_manager")).toMatchObject({ peopleCount: 3 });
   });
 
   it("still answers with the limits when the history or headcount cannot be read", async () => {

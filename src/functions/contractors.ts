@@ -8,6 +8,7 @@ import { resolveLedgerActor } from "../ledger/actor";
 import { inTransaction, txOk } from "../assetRegisterSupport";
 import { contactDetailsChanged, SYNC_CHANGED_BY } from "../contractorContactHold";
 import { contractorPushEnabled } from "../contractorPush";
+import { unsentEditFields, type UnsentEditRow } from "../contractorSyncHold";
 
 // Columns the sync copies from myBuildings, in the order the ledger shows them. The `param` is the
 // name contractorToParams uses; the stored column is `column`.
@@ -46,63 +47,64 @@ async function syncContractors(request: HttpRequest, context: InvocationContext)
     const actor = await resolveLedgerActor(request, connection);
     if (!actor) return unauthorizedResponse();
     const conn = connection;
-    // BL-8: with the push off, a Floorplan edit exists only here. Its row is left alone until the push is on.
+    // BL-8 / C1-C3: an edit made in Floorplan that never reached myBuildings keeps its fields, whether the push is on or
+    // off now. Every other field still flows from upstream. See contractorSyncHold.ts.
     const pushOn = contractorPushEnabled();
     let inserted = 0;
     let updated = 0;
     let changed = 0;
-    const heldForFloorplanEdits: { ContractorID: number | undefined; ContractorName: string | null }[] = [];
+    const heldForFloorplanEdits: { ContractorID: number | undefined; ContractorName: string | null; fields: string[] }[] = [];
 
     for (const c of contractors) {
-      const existing = await executeQuery(conn,
-        `SELECT Id, ${SYNC_FIELDS.map((f) => f.column).join(", ")},
-           CASE WHEN UpdatedAt > COALESCE(LastSyncedAt, '19000101') THEN 1 ELSE 0 END AS EditedSinceSync
-         FROM Contractors WHERE ContractorID = @ContractorID`,
-        [{ name: "ContractorID", type: TYPES.Int, value: c.ContractorID }]
-      );
-
       const p = contractorToParams(c);
+      const exists = (await executeQuery(conn, "SELECT 1 AS Found FROM Contractors WHERE ContractorID = @ContractorID",
+        [{ name: "ContractorID", type: TYPES.Int, value: c.ContractorID }])).length > 0;
 
-      if (existing.length > 0) {
-        const row = existing[0];
-        if (!pushOn && Number(row.EditedSinceSync) === 1) {
-          heldForFloorplanEdits.push({ ContractorID: c.ContractorID, ContractorName: (row.ContractorName as string | null) ?? null });
-          continue;
-        }
-        const before: Record<string, unknown> = {};
-        const after: Record<string, unknown> = {};
-        for (const f of SYNC_FIELDS) {
-          const next = p.find((x) => x.name === f.param)?.value ?? null;
-          if (comparable(row[f.column]) !== comparable(next)) {
+      if (exists) {
+        // One transaction per contractor with the row locked, so an edit cannot land between the read and the write.
+        const outcome = await inTransaction(conn, async () => {
+          const row = (await executeQuery(conn,
+            `SELECT Id, ${SYNC_FIELDS.map((f) => f.column).join(", ")}
+             FROM Contractors WITH (UPDLOCK, ROWLOCK) WHERE ContractorID = @ContractorID`,
+            [{ name: "ContractorID", type: TYPES.Int, value: c.ContractorID }]))[0];
+          if (!row) return txOk({ held: [] as string[], differs: false, name: null as string | null });
+          const unsent = unsentEditFields(await executeQuery(conn,
+            `SELECT l.[Before] AS [Before], l.[After] AS [After], l.[Computed] AS [Computed]
+             FROM dbo.DecisionLedger l
+             WHERE l.Action = N'contractor.update' AND l.SubjectType = N'contractor' AND l.SubjectId = CAST(@ContractorID AS NVARCHAR(64))
+               AND l.OccurredAt > COALESCE((SELECT LastSyncedAt FROM Contractors WHERE ContractorID = @ContractorID), '19000101')
+             ORDER BY l.LedgerId`,
+            [{ name: "ContractorID", type: TYPES.Int, value: c.ContractorID }]) as UnsentEditRow[], SYNC_FIELDS.map((f) => f.column));
+          const before: Record<string, unknown> = {};
+          const after: Record<string, unknown> = {};
+          const held: string[] = [];
+          const next: Record<string, unknown> = {};
+          for (const f of SYNC_FIELDS) {
+            const upstream = p.find((x) => x.name === f.param)?.value ?? null;
+            if (comparable(row[f.column]) === comparable(upstream)) { next[f.column] = row[f.column] ?? null; continue; }
+            if (unsent.has(f.column)) { held.push(f.column); next[f.column] = row[f.column] ?? null; continue; }
             before[f.column] = row[f.column] ?? null;
-            after[f.column] = next;
+            after[f.column] = upstream;
+            next[f.column] = upstream;
           }
-        }
-        // SECA-04 / REV-07: a changed email or ABN arriving from myBuildings starts the same hold an edit here
-        // does. Nobody in Floorplan made the change, so nobody can tick past it as its editor.
-        const holds = contactDetailsChanged(
-          { ABN: row.ABN as string | null, EmailAddress: row.EmailAddress as string | null },
-          { ABN: c.ABN ?? null, EmailAddress: c.EmailAddress ?? null },
-        );
-        const HOLD_COLUMNS = holds
-          ? ", ContactChangedAt=SYSUTCDATETIME(), ContactChangedBy=@ChangedBy, ContactChangedByOid=NULL, ContactConfirmedAt=NULL, ContactConfirmedBy=NULL"
-          : "";
-        const write = () => executeQuery(conn,
-          `UPDATE Contractors SET
-           ThirdPartySystem_ContractorID=@ThirdPartyContractorID,
-           ContractorName=@ContractorName, ContractorComments=@ContractorComments,
-           ContractorCategory=@ContractorCategory, ABN=@ABN, Active=@Active,
-           Suspended=@Suspended, EmailAddress=@EmailAddress,
-           PhoneNumber=@PhoneNumber, MobileNumber=@MobileNumber,
-           ContactFirstName=@ContactFirstName, ContactLastName=@ContactLastName,
-           LastSyncedAt=GETUTCDATE(), UpdatedAt=GETUTCDATE()${HOLD_COLUMNS}
-           WHERE ContractorID=@ContractorID`, holds ? [...p, { name: "ChangedBy", type: TYPES.NVarChar, value: SYNC_CHANGED_BY }] : p);
-        if (Object.keys(after).length === 0) {
-          await write();
-        } else {
+          // SECA-04 / REV-07: a changed email or ABN arriving from myBuildings starts the same hold an edit here
+          // does. Nobody in Floorplan made the change, so nobody can tick past it as its editor.
+          const holds = contactDetailsChanged(
+            { ABN: row.ABN as string | null, EmailAddress: row.EmailAddress as string | null },
+            { ABN: (next.ABN as string | null) ?? null, EmailAddress: (next.EmailAddress as string | null) ?? null },
+          );
+          const HOLD_COLUMNS = holds
+            ? ", ContactChangedAt=SYSUTCDATETIME(), ContactChangedBy=@ChangedBy, ContactChangedByOid=NULL, ContactConfirmedAt=NULL, ContactConfirmedBy=NULL"
+            : "";
+          const sets = SYNC_FIELDS.filter((f) => !held.includes(f.column)).map((f) => `${f.column}=@${f.param}`);
+          // A held edit keeps its ledger row after LastSyncedAt, so LastSyncedAt waits until it is settled.
+          if (held.length === 0) sets.push("LastSyncedAt=GETUTCDATE()");
+          await executeQuery(conn,
+            `UPDATE Contractors SET ${sets.join(", ")}, UpdatedAt=GETUTCDATE()${HOLD_COLUMNS}
+             WHERE ContractorID=@ContractorID`, holds ? [...p, { name: "ChangedBy", type: TYPES.NVarChar, value: SYNC_CHANGED_BY }] : p);
+          const differs = Object.keys(after).length > 0;
           // The change and its record commit together: no ledger row, no change.
-          await inTransaction(conn, async () => {
-            await write();
+          if (differs) {
             await record(conn, {
               action: "contractor.sync",
               actor,
@@ -110,10 +112,14 @@ async function syncContractors(request: HttpRequest, context: InvocationContext)
               before,
               subject: { id: c.ContractorID as number, type: "contractor" },
             });
-            return txOk(undefined);
-          });
-          changed++;
+          }
+          return txOk({ held, differs, name: (row.ContractorName as string | null) ?? null });
+        });
+        if (!outcome.ok) throw new Error("contractor sync transaction failed");
+        if (outcome.value.held.length > 0) {
+          heldForFloorplanEdits.push({ ContractorID: c.ContractorID, ContractorName: outcome.value.name ?? null, fields: outcome.value.held });
         }
+        if (outcome.value.differs) changed++;
         updated++;
       } else {
         await executeQuery(conn,
@@ -131,7 +137,7 @@ async function syncContractors(request: HttpRequest, context: InvocationContext)
       }
     }
     if (heldForFloorplanEdits.length > 0) {
-      context.warn(`syncContractors left ${heldForFloorplanEdits.length} contractor(s) alone: edited in Floorplan since the last sync and the push to myBuildings is off`);
+      context.warn(`syncContractors kept Floorplan edits on ${heldForFloorplanEdits.length} contractor(s): they never reached myBuildings (push is ${pushOn ? "on" : "off"} now)`);
     }
 
     return { status: 200, jsonBody: { message: "Sync complete", total: contractors.length, inserted, updated, changed, heldForFloorplanEdits } };

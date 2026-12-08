@@ -9,7 +9,7 @@ import { errorResponse } from "../auth";
 import { authorize, errorMessage } from "../assetRegisterSupport";
 import { closeConnection, createRequestConnection } from "../db";
 import { MANAGE_SERVICE_SCHEDULES_ROLES } from "../facilitiesRoles";
-import { listScheduleImports } from "../serviceScheduleImportStore";
+import { importHistoryUnavailable, isMissingImportHistory, listScheduleImports } from "../serviceScheduleImportStore";
 
 export async function getServiceScheduleImports(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const auth = await authorize(request, MANAGE_SERVICE_SCHEDULES_ROLES);
@@ -19,6 +19,10 @@ export async function getServiceScheduleImports(request: HttpRequest, context: I
     connection = await createRequestConnection(auth.token);
     return { jsonBody: { imports: await listScheduleImports(connection) }, status: 200 };
   } catch (error) {
+    if (isMissingImportHistory(error)) {
+      context.warn("getServiceScheduleImports: the import history tables (migration 210) are missing");
+      return importHistoryUnavailable();
+    }
     context.error("getServiceScheduleImports failed:", errorMessage(error));
     return errorResponse("Failed to load the import history", error);
   } finally {

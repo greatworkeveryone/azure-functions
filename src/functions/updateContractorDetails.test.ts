@@ -69,6 +69,14 @@ it("saves in Floorplan and in myBuildings together, sending myBuildings its own 
   expect(commitTransaction).toHaveBeenCalledTimes(1);
 });
 
+it("ledgers whether the edit reached myBuildings, so the sync can tell an unsent edit from a pushed one", async () => {
+  await updateContractorDetails(request(), context);
+  expect(record).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ computed: { myBuildingsPushed: true } }));
+  process.env.MYBUILDINGS_CONTRACTOR_PUSH = "false";
+  await updateContractorDetails(request(), context);
+  expect(record).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ computed: { myBuildingsPushed: false } }));
+});
+
 it("writes nothing when someone else changed the contractor first", async () => {
   const response = await updateContractorDetails(request({ version: "2026-11-01T00:00:00" }), context);
   expect(response.status).toBe(409);

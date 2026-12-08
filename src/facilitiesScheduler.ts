@@ -205,10 +205,14 @@ async function generateOne(connection: Connection, schedule: ScheduleApi, option
     options.log(`schedulerTimer (dry run): would create the job for ${label}`);
     return;
   }
-  let jobId = 0;
+  let jobId = 0 as number | null;
   await inTx(connection, async () => {
     jobId = await createScheduledJob(connection, schedule, due, SCHEDULER_NAME);
   });
+  if (jobId === null) {
+    options.log(`schedulerTimer: left ${label} alone, it was archived or switched off after the due list was read`);
+    return;
+  }
   report.schedules.created += 1;
   report.actions += 1;
   options.log(`schedulerTimer: created job #${jobId} for ${label}`);

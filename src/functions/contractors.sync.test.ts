@@ -43,9 +43,20 @@ const STORED_DEFAULTS = {
   MobileNumber: null, PhoneNumber: null, Suspended: false, ThirdPartySystem_ContractorID: null,
 };
 type StoredRow = Partial<Record<string, unknown>> & { ABN: string | null; EmailAddress: string | null };
-function existingContractor(row: StoredRow) {
-  db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (/FROM Contractors WHERE ContractorID/.test(sql) ? [{ Id: 1, EditedSinceSync: 0, ...STORED_DEFAULTS, ...row }] : []));
+type LedgerRow = { Before: string | null; After: string | null; Computed: string | null };
+function existingContractor(row: StoredRow, ledgerRows: LedgerRow[] = []) {
+  db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+    if (/SELECT 1 AS Found FROM Contractors/.test(sql)) return [{ Found: 1 }];
+    if (/FROM Contractors WITH \(UPDLOCK, ROWLOCK\)/.test(sql)) return [{ Id: 1, ...STORED_DEFAULTS, ...row }];
+    if (/FROM dbo\.DecisionLedger/.test(sql)) return ledgerRows;
+    return [];
+  });
 }
+const unsentPhone = (pushed: boolean | undefined): LedgerRow => ({
+  Before: JSON.stringify({ PhoneNumber: "0889 000 111" }),
+  After: JSON.stringify({ PhoneNumber: "0889 000 222" }),
+  Computed: pushed === undefined ? null : JSON.stringify({ myBuildingsPushed: pushed }),
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -78,26 +89,60 @@ describe("syncContractors", () => {
     expect(param(updates()[0], "ChangedBy")).toBeUndefined();
   });
 
-  describe("a contractor edited in Floorplan after the last sync (BL-8)", () => {
-    const edited = { ABN: "123", ContractorName: "Acme (typed here)", EditedSinceSync: 1, EmailAddress: "typed@acme.example" };
-    const upstream = { ABN: "123", ContractorID: 3, ContractorName: "Acme", EmailAddress: "old@acme.example" };
+  describe("a Floorplan edit that never reached myBuildings (BL-8, C1-C3)", () => {
+    const stored = { ABN: "123", ContractorName: "Acme", EmailAddress: "old@acme.example", PhoneNumber: "0889 000 222" };
+    const upstream = { ABN: "123", ContractorID: 3, ContractorName: "Acme", EmailAddress: "old@acme.example", PhoneNumber: "0889 000 111" };
 
-    it("keeps its details when the push is off", async () => {
+    it("assigning an acronym does not hold a contractor", async () => {
       process.env.MYBUILDINGS_CONTRACTOR_PUSH = "false";
-      existingContractor(edited);
-      myb.fetchAllContractors.mockResolvedValue([upstream]);
-      const res = await sync(request, ctx);
-      expect(updates()).toHaveLength(0);
-      expect(ledger.record).not.toHaveBeenCalled();
-      expect((res.jsonBody as { heldForFloorplanEdits: unknown }).heldForFloorplanEdits).toEqual([{ ContractorID: 3, ContractorName: "Acme (typed here)" }]);
-    });
-
-    it("is overwritten as before when the push is on, because myBuildings already holds the edit", async () => {
-      existingContractor(edited);
-      myb.fetchAllContractors.mockResolvedValue([upstream]);
+      existingContractor(stored);
+      myb.fetchAllContractors.mockResolvedValue([{ ...upstream, Suspended: true }]);
       const res = await sync(request, ctx);
       expect(updates()).toHaveLength(1);
+      expect(String(updates()[0][1])).toMatch(/PhoneNumber=@PhoneNumber/);
       expect((res.jsonBody as { heldForFloorplanEdits: unknown[] }).heldForFloorplanEdits).toEqual([]);
+    });
+
+    it("an upstream suspension reaches a contractor with a held phone edit", async () => {
+      process.env.MYBUILDINGS_CONTRACTOR_PUSH = "false";
+      existingContractor(stored, [unsentPhone(false)]);
+      myb.fetchAllContractors.mockResolvedValue([{ ...upstream, Suspended: true }]);
+      const res = await sync(request, ctx);
+      const [update] = updates();
+      expect(String(update[1])).toMatch(/Suspended=@Suspended/);
+      expect(String(update[1])).not.toMatch(/PhoneNumber=@PhoneNumber/);
+      expect(String(update[1])).not.toMatch(/LastSyncedAt/);
+      expect(ledger.record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ after: { Suspended: true }, before: { Suspended: false } }));
+      expect((res.jsonBody as { heldForFloorplanEdits: unknown }).heldForFloorplanEdits).toEqual([{ ContractorID: 3, ContractorName: "Acme", fields: ["PhoneNumber"] }]);
+    });
+
+    it("turning the push on does not overwrite an unsent edit", async () => {
+      existingContractor(stored, [unsentPhone(false)]);
+      myb.fetchAllContractors.mockResolvedValue([upstream]);
+      const res = await sync(request, ctx);
+      expect(updates().every((u) => !/PhoneNumber=@PhoneNumber/.test(String(u[1])))).toBe(true);
+      expect((res.jsonBody as { heldForFloorplanEdits: { fields: string[] }[] }).heldForFloorplanEdits[0].fields).toEqual(["PhoneNumber"]);
+    });
+
+    it("an edit that was pushed, or recorded before the push fact existed, holds nothing", async () => {
+      for (const rows of [[unsentPhone(true)], [unsentPhone(undefined)], [unsentPhone(false), unsentPhone(true)]]) {
+        jest.clearAllMocks();
+        existingContractor(stored, rows);
+        myb.fetchAllContractors.mockResolvedValue([upstream]);
+        const res = await sync(request, ctx);
+        expect(String(updates()[0][1])).toMatch(/PhoneNumber=@PhoneNumber/);
+        expect(String(updates()[0][1])).toMatch(/LastSyncedAt/);
+        expect((res.jsonBody as { heldForFloorplanEdits: unknown[] }).heldForFloorplanEdits).toEqual([]);
+      }
+    });
+
+    it("reads and writes the contractor in one transaction with the row locked", async () => {
+      existingContractor(stored);
+      myb.fetchAllContractors.mockResolvedValue([upstream]);
+      await sync(request, ctx);
+      const dbm = require("../db") as { beginTransaction: jest.Mock; commitTransaction: jest.Mock };
+      expect(dbm.beginTransaction).toHaveBeenCalledTimes(1);
+      expect(dbm.commitTransaction).toHaveBeenCalledTimes(1);
     });
   });
 
