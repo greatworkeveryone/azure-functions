@@ -2,7 +2,7 @@ import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/fu
 import { createRequestConnection, closeConnection, executeQuery } from "../db";
 import { fetchWorkRequests } from "../mybuildings-client";
 import { AppRole, extractToken, requireRole, unauthorizedResponse, errorResponse } from "../auth";
-import { assertResolvedWithinThreshold, resolveAll } from "../sync-helpers";
+import { assertResolvedWithinThreshold, resolveAll, warnOnUnexpectedChangeVolume } from "../sync-helpers";
 import { parseIntegerParam, upsertWorkRequest } from "./workRequests";
 
 async function syncWorkRequests(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
@@ -53,11 +53,17 @@ async function syncWorkRequests(request: HttpRequest, context: InvocationContext
     }
     assertResolvedWithinThreshold(unresolvedCount, workRequests.length);
 
+    let inserted = 0;
+    let changed = 0;
     for (const wr of resolved) {
-      await upsertWorkRequest(connection, wr);
+      const outcome = await upsertWorkRequest(connection, wr);
+      if (outcome === "inserted") inserted++;
+      if (outcome !== "unchanged") changed++;
     }
+    const updated = changed - inserted;
+    warnOnUnexpectedChangeVolume(context, "syncWorkRequests", { changed, inserted, total: workRequests.length, updated });
 
-    return { status: 200, jsonBody: { message: "Sync complete", total: workRequests.length } };
+    return { status: 200, jsonBody: { message: "Sync complete", total: workRequests.length, inserted, updated, changed } };
   } catch (error: any) {
     context.error("Sync failed:", error.message);
     return errorResponse("Sync failed", error.message);

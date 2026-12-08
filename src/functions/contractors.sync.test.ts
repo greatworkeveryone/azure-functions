@@ -8,7 +8,10 @@ jest.mock("@azure/functions", () => {
   return { ...actual, app: { http: jest.fn(), storageQueue: jest.fn(), timer: jest.fn() } };
 });
 jest.mock("../db", () => ({
+  beginTransaction: jest.fn().mockResolvedValue(undefined),
   closeConnection: jest.fn(),
+  commitTransaction: jest.fn().mockResolvedValue(undefined),
+  rollbackTransaction: jest.fn().mockResolvedValue(undefined),
   createRequestConnection: jest.fn().mockResolvedValue({ id: "connection" }),
   executeQuery: jest.fn(),
 }));
@@ -17,10 +20,13 @@ jest.mock("../auth", () => {
   return { ...actual, extractToken: jest.fn().mockReturnValue("mock-token"), requireRole: jest.fn().mockResolvedValue(null) };
 });
 jest.mock("../mybuildings-client", () => ({ createOrUpdateContractors: jest.fn(), fetchAllContractors: jest.fn() }));
+jest.mock("../ledger", () => ({ record: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../ledger/actor", () => ({ resolveLedgerActor: jest.fn(async () => ({ kind: "user", name: "Manager", role: "facilities_approval", userId: 1 })) }));
 jest.mock("../sentry", () => ({ Sentry: { captureException: jest.fn(), captureMessage: jest.fn() } }));
 
 const db = require("../db") as { executeQuery: jest.Mock };
 const myb = require("../mybuildings-client") as { fetchAllContractors: jest.Mock };
+const ledger = require("../ledger") as { record: jest.Mock };
 type Handler = (req: HttpRequest, ctx: InvocationContext) => Promise<{ jsonBody?: unknown; status?: number }>;
 require("./contractors");
 const { app } = require("@azure/functions") as { app: { http: jest.Mock } };
@@ -32,11 +38,19 @@ const request = { headers: { get: () => null }, query: new URLSearchParams() } a
 const updates = () => db.executeQuery.mock.calls.filter((c: unknown[]) => /UPDATE Contractors SET/.test(String(c[1])));
 const param = (call: unknown[], name: string) => (call[2] as { name: string; value: unknown }[]).find((p) => p.name === name)?.value;
 
-function existingContractor(row: { ABN: string | null; EmailAddress: string | null }) {
-  db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (/SELECT Id, EmailAddress, ABN FROM Contractors/.test(sql) ? [{ Id: 1, ...row }] : []));
+const STORED_DEFAULTS = {
+  Active: true, ContactFirstName: null, ContactLastName: null, ContractorCategory: null, ContractorComments: null,
+  MobileNumber: null, PhoneNumber: null, Suspended: false, ThirdPartySystem_ContractorID: null,
+};
+type StoredRow = Partial<Record<string, unknown>> & { ABN: string | null; EmailAddress: string | null };
+function existingContractor(row: StoredRow) {
+  db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (/FROM Contractors WHERE ContractorID/.test(sql) ? [{ Id: 1, EditedSinceSync: 0, ...STORED_DEFAULTS, ...row }] : []));
 }
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  delete process.env.MYBUILDINGS_CONTRACTOR_PUSH;
+});
 
 describe("syncContractors", () => {
   it("starts the hold, attributed to the sync, when the email changes", async () => {
@@ -62,5 +76,48 @@ describe("syncContractors", () => {
     await sync(request, ctx);
     expect(String(updates()[0][1])).not.toMatch(/ContactChangedAt/);
     expect(param(updates()[0], "ChangedBy")).toBeUndefined();
+  });
+
+  describe("a contractor edited in Floorplan after the last sync (BL-8)", () => {
+    const edited = { ABN: "123", ContractorName: "Acme (typed here)", EditedSinceSync: 1, EmailAddress: "typed@acme.example" };
+    const upstream = { ABN: "123", ContractorID: 3, ContractorName: "Acme", EmailAddress: "old@acme.example" };
+
+    it("keeps its details when the push is off", async () => {
+      process.env.MYBUILDINGS_CONTRACTOR_PUSH = "false";
+      existingContractor(edited);
+      myb.fetchAllContractors.mockResolvedValue([upstream]);
+      const res = await sync(request, ctx);
+      expect(updates()).toHaveLength(0);
+      expect(ledger.record).not.toHaveBeenCalled();
+      expect((res.jsonBody as { heldForFloorplanEdits: unknown }).heldForFloorplanEdits).toEqual([{ ContractorID: 3, ContractorName: "Acme (typed here)" }]);
+    });
+
+    it("is overwritten as before when the push is on, because myBuildings already holds the edit", async () => {
+      existingContractor(edited);
+      myb.fetchAllContractors.mockResolvedValue([upstream]);
+      const res = await sync(request, ctx);
+      expect(updates()).toHaveLength(1);
+      expect((res.jsonBody as { heldForFloorplanEdits: unknown[] }).heldForFloorplanEdits).toEqual([]);
+    });
+  });
+
+  it("ledgers each changed field with its before and after, and nothing for an unchanged row", async () => {
+    existingContractor({ ABN: "123", ContractorName: "Acme", EmailAddress: "old@acme.example" });
+    myb.fetchAllContractors.mockResolvedValue([{ ABN: "123", ContractorID: 3, ContractorName: "Acme Pty", EmailAddress: "old@acme.example" }]);
+    const res = await sync(request, ctx);
+    expect(ledger.record).toHaveBeenCalledTimes(1);
+    expect(ledger.record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: "contractor.sync",
+      after: { ContractorName: "Acme Pty" },
+      before: { ContractorName: "Acme" },
+      subject: { id: 3, type: "contractor" },
+    }));
+    expect((res.jsonBody as { changed: number }).changed).toBe(1);
+
+    ledger.record.mockClear();
+    existingContractor({ ABN: "123", ContractorName: "Acme", EmailAddress: "old@acme.example" });
+    myb.fetchAllContractors.mockResolvedValue([{ ABN: "123", ContractorID: 3, ContractorName: "Acme", EmailAddress: "old@acme.example" }]);
+    await sync(request, ctx);
+    expect(ledger.record).not.toHaveBeenCalled();
   });
 });

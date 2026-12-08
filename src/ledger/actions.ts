@@ -338,12 +338,14 @@ export const LEDGER_ACTIONS = {
   // person (UserID, or Entra oid when they have no AppUsers row); the actor of an
   // anomaly is the monitor. A profile change loosens or tightens what counts as
   // unusual, so it is an exception too.
-  // Contractor details pushed to myBuildings (updateContractors): a changed
+  // Contractor details saved in Floorplan (updateContractorDetails): a changed
   // email redirects purchase orders, so the write is always an exception.
   // SECA-04: a second person confirming a changed contractor email or ABN (migration 196).
   "contractor.contact_confirm": { exception: true, reasonRequired: false, subjects: ["contractor"] },
   // Local overrides on a work request taken off (resetWorkRequestLocal): `before` holds the typed values, costs included.
   "work_request.reset_local": { exception: true, reasonRequired: false, subjects: ["work_request"] },
+  // syncContractors copied a changed field from myBuildings (BL-8): `before` and `after` hold only the fields that differed.
+  "contractor.sync": { exception: false, reasonRequired: false, subjects: ["contractor"] },
   "contractor.update": { exception: true, reasonRequired: false, subjects: ["contractor"] },
   "access.anomaly": { exception: true, reasonRequired: false, subjects: ["app_user"] },
   "access.profile_change": { exception: true, reasonRequired: false, subjects: ["app_user"] },
