@@ -1300,6 +1300,44 @@ async function applyOne(
       );
       return;
     }
+    case "movePoint": {
+      // The issue's photos hang off the point, so they move with it. Both the point and the
+      // target room must sit under this inspection (Room -> Level), so a forged id from
+      // another inspection matches nothing and the op is refused.
+      const found = await executeQuery(
+        connection,
+        `SELECT p.RoomId FROM dbo.InspectionPoints p
+         JOIN dbo.InspectionRooms  r ON r.Id = p.RoomId
+         JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
+         WHERE p.Id = @PointId AND l.InspectionId = @InspectionId`,
+        [
+          { name: "PointId",      type: TYPES.NVarChar, value: op.pointId },
+          { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+        ],
+      );
+      if (found.length === 0) throw new OpRefusal("The issue to move was not found");
+      const target = await executeQuery(
+        connection,
+        `SELECT r.Id FROM dbo.InspectionRooms r
+         JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
+         WHERE r.Id = @RoomId AND l.InspectionId = @InspectionId`,
+        [
+          { name: "RoomId",       type: TYPES.NVarChar, value: op.roomId },
+          { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+        ],
+      );
+      if (target.length === 0) throw new OpRefusal("The room to move this issue to was not found");
+      if (found[0].RoomId === op.roomId) return;
+      await executeQuery(
+        connection,
+        `UPDATE dbo.InspectionPoints SET RoomId = @RoomId, LastModifiedAt = SYSUTCDATETIME() WHERE Id = @PointId`,
+        [
+          { name: "PointId", type: TYPES.NVarChar, value: op.pointId },
+          { name: "RoomId",  type: TYPES.NVarChar, value: op.roomId },
+        ],
+      );
+      return;
+    }
     case "removePoint": {
       // Every removal is written to the decision ledger in this same transaction,
       // with the point's text and its photo records in Before (as several rows when
@@ -1374,22 +1412,33 @@ async function applyOne(
       if (!isValidInspectionBlobName(op.blobName)) {
         throw new Error("addAttachment: blobName is not an inspection upload");
       }
-      // Guard the insert: the target Point must belong to this inspection.
-      // Conditional INSERT … SELECT lets us assert the chain in a single
-      // round trip without a separate existence query.
-      await executeQuery(
+      // The target Point must belong to this inspection. A refused addPoint (room gone,
+      // out-of-order send) leaves no point, and the photo must be refused too, not
+      // reported as applied with nothing written.
+      const owner = await executeQuery(
         connection,
-        `INSERT INTO dbo.InspectionAttachments
-           (Id, PointId, BlobName, FileName, UploadedAt, UploadedById, UploadedByName)
-         SELECT @Id, @PointId, @BlobName, @FileName, @UploadedAt, @UploadedById, @UploadedByName
-         FROM dbo.InspectionPoints p
+        `SELECT p.Id FROM dbo.InspectionPoints p
          JOIN dbo.InspectionRooms  r ON r.Id = p.RoomId
          JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
          WHERE p.Id = @PointId AND l.InspectionId = @InspectionId`,
         [
+          { name: "PointId",      type: TYPES.NVarChar, value: op.pointId },
+          { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+        ],
+      );
+      if (owner.length === 0) {
+        throw new OpRefusal("The issue this photo belongs to was not found");
+      }
+      // Replay: the record already exists on this point, so there is nothing to write.
+      await executeQuery(
+        connection,
+        `IF NOT EXISTS (SELECT 1 FROM dbo.InspectionAttachments WHERE Id = @Id AND PointId = @PointId)
+           INSERT INTO dbo.InspectionAttachments
+             (Id, PointId, BlobName, FileName, UploadedAt, UploadedById, UploadedByName)
+           VALUES (@Id, @PointId, @BlobName, @FileName, @UploadedAt, @UploadedById, @UploadedByName)`,
+        [
           { name: "Id",             type: TYPES.NVarChar, value: op.attachmentId },
           { name: "PointId",        type: TYPES.NVarChar, value: op.pointId },
-          { name: "InspectionId",   type: TYPES.Int,      value: inspectionId },
           { name: "BlobName",       type: TYPES.NVarChar, value: op.blobName },
           { name: "FileName",       type: TYPES.NVarChar, value: op.fileName },
           { name: "UploadedAt",     type: TYPES.NVarChar, value: op.uploadedAt },
