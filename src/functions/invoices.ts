@@ -6,6 +6,7 @@ import { getCachedApprovalLimits } from "../approval-limits-db";
 import { SUBJECT_ELIGIBLE_ROLES, decideAuthority, toRoleLimits } from "../approvalAuthority";
 import { loadApprovalFacts, loadVarianceFacts, loadDirectorThreshold, resolveApprovalAuthority } from "../approvalAuthority-db";
 import { approvalOutcome, type ApprovalRefusalReason } from "../approvalOutcome";
+import { loadLimitMeta } from "../approvalLimitsMeta-db";
 import { isTestJob } from "../testRecords";
 import {
   adminRefusal,
@@ -1611,10 +1612,10 @@ async function getApprovalLimits(
     // applies once the limits are taken into account). The Roles page and the
     // frontend mirror build their facts from exactly this.
     const limits = toRoleLimits(await getCachedApprovalLimits(connection));
-    const approvalLimits = limits
-      .slice()
-      .sort((a, b) => a.role.localeCompare(b.role))
-      .map((row) => ({ maxApprovalAmount: row.limit, roleName: row.role }));
+    const sorted = limits.slice().sort((a, b) => a.role.localeCompare(b.role));
+    // Beside each limit: who last changed it and when, and how many people hold the role. Read only.
+    const meta = await loadLimitMeta(connection, sorted.map((row) => row.role));
+    const approvalLimits = sorted.map((row) => ({ maxApprovalAmount: row.limit, roleName: row.role, ...meta.get(row.role) }));
     const directorThreshold = await loadDirectorThreshold(connection);
     const { effectiveDirectorThreshold } = decideAuthority(
       { amount: 0, buildingId: 0, subject: "invoice" },
