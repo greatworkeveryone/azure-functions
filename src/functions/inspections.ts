@@ -129,6 +129,10 @@ interface UserRef { id: string; name: string }
 // site so the OID + display name we audit against the row always come from a
 // signature-verified token. No unverified JWT body decoding here.
 
+// Rooms and levels read back in their chosen order (migration 212); rows never reordered (NULL) come last.
+const SORT_NULLS_LAST = "CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder";
+const MAX_REORDER_IDS = 1000;
+
 // ── Row → API shape ──────────────────────────────────────────────────────────
 
 interface InspectionApiPoint {
@@ -153,6 +157,8 @@ interface InspectionApiAttachment {
 interface InspectionApiRoom {
   addedAt: string;
   addedBy: UserRef;
+  /** Marked "checked, no issues" (migration 212); null when not marked. */
+  checkedClear: { at: string; by: UserRef } | null;
   description?: string;
   id: string;
   name: string;
@@ -227,7 +233,7 @@ async function loadInspection(connection: any, id: number): Promise<InspectionAp
     connection,
     `SELECT Id, Name, AddedAt, SortOrder
      FROM dbo.InspectionLevels WHERE InspectionId = @Id
-     ORDER BY SortOrder, AddedAt`,
+     ORDER BY ${SORT_NULLS_LAST}, AddedAt`,
     [{ name: "Id", type: TYPES.Int, value: id }],
   );
   const levelIds = levelRows.map((r) => r.Id as string);
@@ -244,10 +250,11 @@ async function loadInspection(connection: any, id: number): Promise<InspectionAp
   const roomRows = levelIds.length
     ? await executeQuery(
         connection,
-        `SELECT Id, LevelId, Name, Description, AddedAt, AddedById, AddedByName, SortOrder
+        `SELECT Id, LevelId, Name, Description, AddedAt, AddedById, AddedByName, SortOrder,
+                CheckedClearAt, CheckedClearByUserId, CheckedClearByName
          FROM dbo.InspectionRooms
          WHERE LevelId IN (${levelIds.map((_, idx) => `@L${idx}`).join(",")})
-         ORDER BY SortOrder, AddedAt`,
+         ORDER BY ${SORT_NULLS_LAST}, AddedAt`,
         levelIds.map((lid, idx) => ({ name: `L${idx}`, type: TYPES.NVarChar, value: lid })),
       )
     : [];
@@ -314,6 +321,12 @@ async function loadInspection(connection: any, id: number): Promise<InspectionAp
         return {
           addedAt: toIso(room.AddedAt),
           addedBy: { id: room.AddedById as string, name: room.AddedByName as string },
+          checkedClear: room.CheckedClearAt
+            ? {
+                at: toIso(room.CheckedClearAt),
+                by: { id: (room.CheckedClearByUserId as string | null) ?? "", name: (room.CheckedClearByName as string | null) ?? "" },
+              }
+            : null,
           description: (room.Description as string | null) ?? undefined,
           id: rid,
           name: room.Name as string,
@@ -906,6 +919,41 @@ async function loadRemovedRooms(
   return [...rooms.values()];
 }
 
+/**
+ * Writes SortOrder 0..n-1: the listed ids (only ones in `current`, first mention wins) in the order given, then
+ * the unlisted rows in their current order. Rows already at their place are not written, so a replay is a no-op.
+ */
+async function applySortOrder(
+  connection: any,
+  table: "InspectionLevels" | "InspectionRooms",
+  current: Record<string, any>[],
+  listed: unknown[],
+  scope: (rowId: string) => { where: string; params: { name: string; type: any; value: unknown }[] },
+): Promise<void> {
+  const known = new Set(current.map((r) => r.Id as string));
+  const seen = new Set<string>();
+  const order: string[] = [];
+  for (const id of listed) {
+    if (typeof id === "string" && known.has(id) && !seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  }
+  for (const r of current) {
+    if (!seen.has(r.Id as string)) order.push(r.Id as string);
+  }
+  const existing = new Map(current.map((r) => [r.Id as string, r.SortOrder]));
+  for (let i = 0; i < order.length; i++) {
+    if (existing.get(order[i]) === i) continue;
+    const { where, params } = scope(order[i]);
+    await executeQuery(
+      connection,
+      `UPDATE dbo.${table} SET SortOrder = @SortOrder WHERE ${where}`,
+      [...params, { name: "SortOrder", type: TYPES.Int, value: i }],
+    );
+  }
+}
+
 async function applyOne(
   connection: any,
   inspectionId: number,
@@ -952,8 +1000,9 @@ async function applyOne(
       }
       await executeQuery(
         connection,
-        `INSERT INTO dbo.InspectionLevels (Id, InspectionId, Name, AddedAt)
-         VALUES (@Id, @InspectionId, @Name, @AddedAt)`,
+        `INSERT INTO dbo.InspectionLevels (Id, InspectionId, Name, AddedAt, SortOrder)
+         SELECT @Id, @InspectionId, @Name, @AddedAt,
+                (SELECT ISNULL(MAX(SortOrder), -1) + 1 FROM dbo.InspectionLevels WHERE InspectionId = @InspectionId)`,
         [
           { name: "Id",           type: TYPES.NVarChar, value: op.levelId },
           { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
@@ -1027,8 +1076,9 @@ async function applyOne(
         connection,
         // INSERT…SELECT scopes the room to a level in THIS inspection: a forged
         // levelId from another inspection matches no row and inserts nothing.
-        `INSERT INTO dbo.InspectionRooms (Id, LevelId, Name, Description, AddedAt, AddedById, AddedByName)
-         SELECT @Id, @LevelId, @Name, @Description, @AddedAt, @AddedById, @AddedByName
+        `INSERT INTO dbo.InspectionRooms (Id, LevelId, Name, Description, AddedAt, AddedById, AddedByName, SortOrder)
+         SELECT @Id, @LevelId, @Name, @Description, @AddedAt, @AddedById, @AddedByName,
+                (SELECT ISNULL(MAX(SortOrder), -1) + 1 FROM dbo.InspectionRooms WHERE LevelId = @LevelId)
          FROM dbo.InspectionLevels l
          WHERE l.Id = @LevelId AND l.InspectionId = @InspectionId;
          IF @@ROWCOUNT = 0 THROW 50409, 'addRoom: level not found in this inspection', 1;`,
@@ -1072,6 +1122,83 @@ async function applyOne(
          JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
          WHERE r.Id = @RoomId AND l.InspectionId = @InspectionId`,
         params,
+      );
+      return;
+    }
+    case "reorderRooms": {
+      if (typeof op.levelId !== "string" || !Array.isArray(op.roomIds) || op.roomIds.length > MAX_REORDER_IDS) {
+        throw new Error("reorderRooms requires levelId and a roomIds array");
+      }
+      const current = await executeQuery(
+        connection,
+        `SELECT r.Id, r.SortOrder
+         FROM dbo.InspectionRooms r
+         JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
+         WHERE r.LevelId = @LevelId AND l.InspectionId = @InspectionId
+         ORDER BY ${SORT_NULLS_LAST.replace(/SortOrder/g, "r.SortOrder")}, r.AddedAt, r.Id`,
+        [
+          { name: "LevelId",      type: TYPES.NVarChar, value: op.levelId },
+          { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+        ],
+      );
+      if (current.length === 0) return;
+      await applySortOrder(connection, "InspectionRooms", current, op.roomIds, (rowId) => ({
+        where: `Id = @Id AND LevelId = @LevelId`,
+        params: [
+          { name: "Id",      type: TYPES.NVarChar, value: rowId },
+          { name: "LevelId", type: TYPES.NVarChar, value: op.levelId },
+        ],
+      }));
+      return;
+    }
+    case "reorderLevels": {
+      if (!Array.isArray(op.levelIds) || op.levelIds.length > MAX_REORDER_IDS) {
+        throw new Error("reorderLevels requires a levelIds array");
+      }
+      const current = await executeQuery(
+        connection,
+        `SELECT Id, SortOrder
+         FROM dbo.InspectionLevels
+         WHERE InspectionId = @InspectionId
+         ORDER BY ${SORT_NULLS_LAST}, AddedAt, Id`,
+        [{ name: "InspectionId", type: TYPES.Int, value: inspectionId }],
+      );
+      await applySortOrder(connection, "InspectionLevels", current, op.levelIds, (rowId) => ({
+        where: `Id = @Id AND InspectionId = @InspectionId`,
+        params: [
+          { name: "Id",           type: TYPES.NVarChar, value: rowId },
+          { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+        ],
+      }));
+      return;
+    }
+    case "setRoomChecked": {
+      if (typeof op.roomId !== "string" || typeof op.checked !== "boolean") {
+        throw new Error("setRoomChecked requires roomId and checked");
+      }
+      let checkedAt: string | null = null;
+      if (op.checked) {
+        if (typeof op.checkedAt !== "string" || Number.isNaN(Date.parse(op.checkedAt))) {
+          throw new Error("setRoomChecked requires checkedAt as a date string");
+        }
+        checkedAt = op.checkedAt;
+      }
+      // Scoped to this inspection's rooms like updateRoom: a foreign room id matches nothing. Who checked it comes
+      // from the verified token (as AddedBy does), not from the client's checkedBy.
+      await executeQuery(
+        connection,
+        `UPDATE r
+           SET CheckedClearAt = @At, CheckedClearByUserId = @ById, CheckedClearByName = @ByName
+         FROM dbo.InspectionRooms r
+         JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
+         WHERE r.Id = @RoomId AND l.InspectionId = @InspectionId`,
+        [
+          { name: "At",           type: TYPES.NVarChar, value: checkedAt },
+          { name: "ById",         type: TYPES.NVarChar, value: checkedAt ? identity.oid : null },
+          { name: "ByName",       type: TYPES.NVarChar, value: checkedAt ? identity.name : null },
+          { name: "RoomId",       type: TYPES.NVarChar, value: op.roomId },
+          { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+        ],
       );
       return;
     }
