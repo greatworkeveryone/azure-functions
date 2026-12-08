@@ -53,6 +53,7 @@ const FRONTEND_FEATURE_KEYS = [
   "guidedHelp",
   "inboundTriage",
   "incoming",
+  "inspectionCapture",
   "inspectionJobSuggestions",
   "inspections",
   "jobs",

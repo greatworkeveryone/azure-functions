@@ -1723,3 +1723,135 @@ describe("applyInspectionOps writes who applied each op", () => {
     expect(logged()).toMatchObject({ ActorName: "Test User", ActorUserId: null });
   });
 });
+
+// ── CM1: room and level order, "checked, no issues" ──────────────────────────
+
+describe("applyInspectionOps capture-mode ops (CM1)", () => {
+  function run(op: unknown, routes: { match: string; rows: Row[] }[] = [], lock: Row = { Revision: 1, Status: "draft" }) {
+    mockDb([
+      { match: "WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id", rows: [lock] },
+      { match: "OUTPUT INSERTED.Revision", rows: [{ Revision: 2 }] },
+      ...routes,
+    ]);
+    return applyInspectionOps(
+      makeRequest({ headers: authHeaders("facilities"), body: { inspectionId: 7, ops: [{ id: "op-1", inspectionId: 7, createdAt: "", op }] } }),
+      makeContext(),
+    );
+  }
+  const sortWrites = (table: string) =>
+    callsMatching(`UPDATE dbo.${table} SET SortOrder`).map(([, , p]) => [p.find((x) => x.name === "Id")?.value, p.find((x) => x.name === "SortOrder")?.value]);
+
+  const rooms = [
+    { Id: "a", SortOrder: 0 }, { Id: "b", SortOrder: 1 }, { Id: "c", SortOrder: null }, { Id: "d", SortOrder: null },
+  ];
+
+  it("reorderRooms: listed rooms first in the given order, unlisted after in their current order, foreign ids ignored", async () => {
+    const res = await run({ type: "reorderRooms", levelId: "L1", roomIds: ["d", "zzz", "a", "d"] }, [{ match: "FROM dbo.InspectionRooms r", rows: rooms }]);
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    expect(sortWrites("InspectionRooms")).toEqual([["d", 0], ["a", 1], ["b", 2], ["c", 3]]);
+    expect(callsMatching("INSERT INTO dbo.InspectionOperationLog")).toHaveLength(1);
+  });
+
+  it("reorderRooms: already in that order writes nothing (replay is a no-op)", async () => {
+    const ordered = [{ Id: "a", SortOrder: 0 }, { Id: "b", SortOrder: 1 }];
+    const res = await run({ type: "reorderRooms", levelId: "L1", roomIds: ["a", "b"] }, [{ match: "FROM dbo.InspectionRooms r", rows: ordered }]);
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    expect(sortWrites("InspectionRooms")).toEqual([]);
+  });
+
+  it("reorderRooms: a level of another inspection matches no rooms and writes nothing; the room read is scoped by inspection", async () => {
+    const res = await run({ type: "reorderRooms", levelId: "other", roomIds: ["a"] });
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    expect(sortWrites("InspectionRooms")).toEqual([]);
+    const [, sql, params] = callsMatching("FROM dbo.InspectionRooms r")[0];
+    expect(sql).toContain("l.InspectionId = @InspectionId");
+    expect(params.find((p) => p.name === "InspectionId")?.value).toBe(7);
+  });
+
+  it("reorderRooms: rejects a malformed or oversized list", async () => {
+    const bad = await run({ type: "reorderRooms", levelId: "L1", roomIds: "a" });
+    expect(bad.jsonBody).toMatchObject({ rejected: [{ id: "op-1" }] });
+    const big = await run({ type: "reorderRooms", levelId: "L1", roomIds: Array.from({ length: 1001 }, (_, i) => `r${i}`) });
+    expect(big.jsonBody).toMatchObject({ rejected: [{ id: "op-1" }] });
+  });
+
+  it("reorderLevels: same rule for levels of the inspection", async () => {
+    const levels = [{ Id: "x", SortOrder: null }, { Id: "y", SortOrder: null }, { Id: "z", SortOrder: 0 }];
+    const res = await run({ type: "reorderLevels", levelIds: ["y", "nope", "x"] }, [{ match: "FROM dbo.InspectionLevels\n", rows: levels }]);
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    expect(sortWrites("InspectionLevels")).toEqual([["y", 0], ["x", 1], ["z", 2]]);
+  });
+
+  it("setRoomChecked: sets the three columns, who from the token, scoped to this inspection", async () => {
+    const res = await run({ type: "setRoomChecked", roomId: "r1", checked: true, checkedAt: "2026-12-08T01:00:00Z", checkedBy: { id: "forged", name: "Forged" } });
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    const [, sql, params] = callsMatching("SET CheckedClearAt")[0];
+    expect(sql).toContain("l.InspectionId = @InspectionId");
+    const v = (n: string) => params.find((p) => p.name === n)?.value;
+    expect(v("At")).toBe("2026-12-08T01:00:00Z");
+    expect(v("ById")).toBe(CALLER_OID);
+    expect(v("ByName")).toBe("Test User");
+    expect(v("InspectionId")).toBe(7);
+  });
+
+  it("setRoomChecked: checked=false clears all three; a bad date is rejected", async () => {
+    await run({ type: "setRoomChecked", roomId: "r1", checked: false, checkedAt: "2026-12-08T01:00:00Z" });
+    const params = callsMatching("SET CheckedClearAt")[0][2];
+    expect(["At", "ById", "ByName"].map((n) => params.find((p) => p.name === n)?.value)).toEqual([null, null, null]);
+    const bad = await run({ type: "setRoomChecked", roomId: "r1", checked: true, checkedAt: "not a date" });
+    expect(bad.jsonBody).toMatchObject({ rejected: [{ id: "op-1" }] });
+  });
+
+  it("all three are refused for a completed inspection and write nothing", async () => {
+    for (const op of [
+      { type: "reorderRooms", levelId: "L1", roomIds: ["a"] },
+      { type: "reorderLevels", levelIds: ["x"] },
+      { type: "setRoomChecked", roomId: "r1", checked: true, checkedAt: "2026-12-08T01:00:00Z" },
+    ]) {
+      const res = await run(op, [], { Revision: 1, Status: "complete" });
+      expect(res.status).toBe(409);
+    }
+    expect(callsMatching("SortOrder =")).toHaveLength(0);
+    expect(callsMatching("SET CheckedClearAt")).toHaveLength(0);
+  });
+
+  it("a replayed op id is not applied twice", async () => {
+    const res = await run({ type: "setRoomChecked", roomId: "r1", checked: true, checkedAt: "2026-12-08T01:00:00Z" }, [
+      { match: "SELECT 1 AS X FROM dbo.InspectionOperationLog", rows: [{ X: 1 }] },
+    ]);
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    expect(callsMatching("SET CheckedClearAt")).toHaveLength(0);
+  });
+
+  it("addRoom and addLevel append after the existing order", async () => {
+    await run({ type: "addRoom", roomId: "n", levelId: "L1", name: "Plant", addedAt: "2026-12-08T00:00:00Z" });
+    expect(callsMatching("INSERT INTO dbo.InspectionRooms")[0][1]).toContain("MAX(SortOrder)");
+    await run({ type: "addLevel", levelId: "n", name: "Roof", addedAt: "2026-12-08T00:00:00Z" });
+    expect(callsMatching("INSERT INTO dbo.InspectionLevels")[0][1]).toContain("MAX(SortOrder)");
+  });
+
+  it("reads order levels and rooms by SortOrder with NULLs last, and give each room checkedClear", async () => {
+    // stale-revision path returns the fresh inspection
+    mockDb([
+      { match: "WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id", rows: [{ Revision: 5, Status: "draft" }] },
+      { match: "FROM dbo.Inspections i", rows: [inspectionRow()] },
+      { match: "FROM dbo.InspectionLevels WHERE InspectionId", rows: [{ Id: "L1", Name: "G", AddedAt: new Date("2026-07-01T00:00:00Z"), SortOrder: null }] },
+      { match: "FROM dbo.InspectionRooms\n", rows: [
+        { Id: "r1", LevelId: "L1", Name: "A", AddedAt: new Date("2026-07-01T00:00:00Z"), AddedById: "u", AddedByName: "U", SortOrder: 0,
+          CheckedClearAt: new Date("2026-12-08T01:00:00Z"), CheckedClearByUserId: "u2", CheckedClearByName: "Una" },
+        { Id: "r2", LevelId: "L1", Name: "B", AddedAt: new Date("2026-07-01T00:00:00Z"), AddedById: "u", AddedByName: "U", SortOrder: null,
+          CheckedClearAt: null, CheckedClearByUserId: null, CheckedClearByName: null },
+      ] },
+    ]);
+    const stale = await applyInspectionOps(
+      makeRequest({ headers: authHeaders("facilities"), body: { inspectionId: 7, baseRevision: 1, ops: [{ id: "o", inspectionId: 7, createdAt: "", op: { type: "complete" } }] } }),
+      makeContext(),
+    );
+    const rs = (stale.jsonBody as any).inspection.levels[0].rooms;
+    expect(rs[0].checkedClear).toEqual({ at: "2026-12-08T01:00:00.000Z", by: { id: "u2", name: "Una" } });
+    expect(rs[1].checkedClear).toBeNull();
+    const nullsLast = "CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder, AddedAt";
+    expect(callsMatching("FROM dbo.InspectionLevels WHERE InspectionId").some(([, s]) => s.includes(nullsLast))).toBe(true);
+    expect(callsMatching("FROM dbo.InspectionRooms\n").some(([, s]) => s.includes(nullsLast))).toBe(true);
+  });
+});
