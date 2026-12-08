@@ -1684,3 +1684,42 @@ describe("applyInspectionOps point text length", () => {
     expect(opRejectionReason(new Error("Violation of UNIQUE KEY constraint"))).toBe("Operation could not be applied");
   });
 });
+
+// ── LO-FX: who applied an op (migration 211) ─────────────────────────────────
+
+describe("applyInspectionOps writes who applied each op", () => {
+  const body = { inspectionId: 7, baseRevision: 1, ops: [{ id: "op-1", inspectionId: 7, createdAt: "", op: { type: "updateInspection", patch: { title: "Lobby walk" } } }] };
+  const base = [
+    { match: "WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id", rows: [{ Revision: 1, Status: "draft" }] },
+    { match: "OUTPUT INSERTED.Revision", rows: [{ Revision: 2 }] },
+  ];
+  const logged = () => Object.fromEntries(callsMatching("INSERT INTO dbo.InspectionOperationLog")[0][2].map((p) => [p.name, p.value]));
+
+  it("records the person's id and name", async () => {
+    mockDb([...base, { match: "FROM dbo.AppUsers WHERE EntraOid", rows: [{ UserID: 42, DisplayName: "Test User" }] }]);
+    const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body }), makeContext());
+    expect(res.status).toBe(200);
+    expect(logged()).toMatchObject({ ActorName: "Test User", ActorUserId: 42 });
+  });
+
+  it("writes a NULL id, and still applies, when the person has no AppUsers row", async () => {
+    mockDb(base);
+    const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body }), makeContext());
+    expect(res.status).toBe(200);
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    expect(logged().ActorUserId).toBeNull();
+    expect(logged().ActorName).toBe("Test User");
+  });
+
+  it("never fails the sync because the lookup failed", async () => {
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+      if (sql.includes("FROM dbo.AppUsers")) throw new Error("lookup down");
+      for (const r of base) if (sql.includes(r.match)) return r.rows;
+      return [];
+    });
+    const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body }), makeContext());
+    expect(res.status).toBe(200);
+    expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+    expect(logged()).toMatchObject({ ActorName: "Test User", ActorUserId: null });
+  });
+});

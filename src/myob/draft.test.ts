@@ -73,8 +73,8 @@ describe("buildDraft for a create", () => {
     await expect(draft()).resolves.toMatchObject({ ok: false, reasons: ["This purchase order has no amount"] });
     loadSubject.mockResolvedValueOnce({ ...FACTS, reference: "SMITH-ST-2026-0001" });
     await expect(draft()).resolves.toMatchObject({ ok: false, reasons: [expect.stringContaining("Reference code missing")] });
-    resolveMapping.mockResolvedValueOnce({ ok: false, reasons: ["Ask Johanne to add ACME Air to the supplier export"] });
-    await expect(draft()).resolves.toMatchObject({ ok: false, reasons: ["Ask Johanne to add ACME Air to the supplier export"], status: 409 });
+    resolveMapping.mockResolvedValueOnce({ ok: false, reasons: ["Ask the CFO to add ACME Air to the supplier export"] });
+    await expect(draft()).resolves.toMatchObject({ ok: false, reasons: ["Ask the CFO to add ACME Air to the supplier export"], status: 409 });
   });
 
   it("404s a record that no longer exists", async () => {

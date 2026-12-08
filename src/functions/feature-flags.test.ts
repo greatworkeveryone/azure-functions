@@ -49,6 +49,7 @@ const FRONTEND_FEATURE_KEYS = [
   "emailSending",
   "escalations",
   "finance",
+  "flaggedIncoming",
   "guidedHelp",
   "inboundTriage",
   "incoming",

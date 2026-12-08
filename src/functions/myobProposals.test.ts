@@ -75,9 +75,9 @@ describe("previewMyobProposal", () => {
 
   it("answers a refusal with its plain reasons", async () => {
     as("accounts_manager");
-    buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask Johanne to add ACME Air to the supplier export"], status: 409 });
+    buildDraft.mockResolvedValue({ ok: false, reasons: ["Ask the CFO to add ACME Air to the supplier export"], status: 409 });
     const res = await previewMyobProposal(post(SUBJECT), ctx);
-    expect(res).toMatchObject({ jsonBody: { reasons: ["Ask Johanne to add ACME Air to the supplier export"] }, status: 409 });
+    expect(res).toMatchObject({ jsonBody: { reasons: ["Ask the CFO to add ACME Air to the supplier export"] }, status: 409 });
   });
 
   it("lets only the CFO preview a send, and nobody but the listed roles preview a proposal", async () => {

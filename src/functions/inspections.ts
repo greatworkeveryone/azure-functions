@@ -662,6 +662,28 @@ interface ClientOp {
   op: any;
 }
 
+/** The person behind an op batch, for the operation log. Never throws: a failed or empty lookup gives NULLs. */
+async function lookupOpActor(
+  connection: any,
+  identity: { name?: string; oid: string },
+): Promise<{ name: string | null; userId: number | null }> {
+  const tokenName = identity.name?.trim() || null;
+  try {
+    const rows = await executeQuery(
+      connection,
+      `SELECT UserID, DisplayName FROM dbo.AppUsers WHERE EntraOid = @Oid`,
+      [{ name: "Oid", type: TYPES.NVarChar, value: identity.oid }],
+    );
+    const displayName = typeof rows[0]?.DisplayName === "string" ? (rows[0].DisplayName as string).trim() : "";
+    return {
+      name: (tokenName ?? (displayName || null))?.slice(0, 200) ?? null,
+      userId: typeof rows[0]?.UserID === "number" ? (rows[0].UserID as number) : null,
+    };
+  } catch {
+    return { name: tokenName?.slice(0, 200) ?? null, userId: null };
+  }
+}
+
 export async function applyInspectionOps(
   request: HttpRequest,
   context: InvocationContext,
@@ -740,6 +762,10 @@ export async function applyInspectionOps(
         }
       }
 
+      // Who is applying these ops, written beside each log row so the audit log can name them (migration 211).
+      // A person who cannot be found is written as NULL: the audit trail never blocks a sync.
+      const actor = await lookupOpActor(connection, identity);
+
       for (const queued of ops) {
         if (!queued.id) {
           rejected.push({ id: queued.id ?? "(missing)", reason: "op missing id" });
@@ -770,12 +796,14 @@ export async function applyInspectionOps(
           await applyOne(connection, inspectionId, queued.op, identity, loadLedgerActor);
           await executeQuery(
             connection,
-            `INSERT INTO dbo.InspectionOperationLog (OpId, InspectionId, OpType)
-             VALUES (@OpId, @InspectionId, @OpType)`,
+            `INSERT INTO dbo.InspectionOperationLog (OpId, InspectionId, OpType, ActorUserId, ActorName)
+             VALUES (@OpId, @InspectionId, @OpType, @ActorUserId, @ActorName)`,
             [
               { name: "OpId",         type: TYPES.NVarChar, value: queued.id },
               { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
               { name: "OpType",       type: TYPES.NVarChar, value: String(queued.op?.type ?? "unknown") },
+              { name: "ActorUserId",  type: TYPES.Int,      value: actor.userId },
+              { name: "ActorName",    type: TYPES.NVarChar, value: actor.name },
             ],
           );
           applied.push(queued.id);
