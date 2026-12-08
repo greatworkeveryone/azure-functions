@@ -1850,6 +1850,8 @@ describe("applyInspectionOps capture-mode ops (CM1)", () => {
     const rs = (stale.jsonBody as any).inspection.levels[0].rooms;
     expect(rs[0].checkedClear).toEqual({ at: "2026-12-08T01:00:00.000Z", by: { id: "u2", name: "Una" } });
     expect(rs[1].checkedClear).toBeNull();
+    expect(rs.map((r: any) => r.sortOrder)).toEqual([0, 0]);
+    expect((stale.jsonBody as any).inspection.levels[0].sortOrder).toBe(0);
     const nullsLast = "CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder, AddedAt";
     expect(callsMatching("FROM dbo.InspectionLevels WHERE InspectionId").some(([, s]) => s.includes(nullsLast))).toBe(true);
     expect(callsMatching("FROM dbo.InspectionRooms\n").some(([, s]) => s.includes(nullsLast))).toBe(true);
