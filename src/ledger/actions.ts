@@ -192,6 +192,9 @@ export const LEDGER_ACTIONS = {
   "tenancy.unarchive": { exception: true, reasonRequired: true, subjects: ["tenancy"] },
 
   // Stored-holdover reset, run once after deploy (WP23a)
+  // A letter to a tenant printed or copied from Write a letter (LO-O3, L1): template name only, never the text.
+  "tenancy.letter_copied": { exception: false, reasonRequired: false, subjects: ["tenancy"] },
+  "tenancy.letter_printed": { exception: false, reasonRequired: false, subjects: ["tenancy"] },
   "tenancy.holdover_reset": { exception: false, reasonRequired: false, subjects: ["tenancy"] },
 
   // Pending schedule changes (WP26c, D24). The subject is the request
