@@ -131,6 +131,8 @@ interface UserRef { id: string; name: string }
 
 // Rooms and levels read back in their chosen order (migration 212); rows never reordered (NULL) come last.
 const SORT_NULLS_LAST = "CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder";
+/** The same ordering for a query that aliases InspectionRooms as r. */
+const ROOM_SORT_NULLS_LAST = "CASE WHEN r.SortOrder IS NULL THEN 1 ELSE 0 END, r.SortOrder";
 const MAX_REORDER_IDS = 1000;
 
 // ── Row → API shape ──────────────────────────────────────────────────────────
@@ -1139,7 +1141,7 @@ async function applyOne(
          FROM dbo.InspectionRooms r
          JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
          WHERE r.LevelId = @LevelId AND l.InspectionId = @InspectionId
-         ORDER BY ${SORT_NULLS_LAST.replace(/SortOrder/g, "r.SortOrder")}, r.AddedAt, r.Id`,
+         ORDER BY ${ROOM_SORT_NULLS_LAST}, r.AddedAt, r.Id`,
         [
           { name: "LevelId",      type: TYPES.NVarChar, value: op.levelId },
           { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
