@@ -57,10 +57,13 @@ export interface SuggestionDto {
 
 export interface MovedDto {
   absenceKind: AbsenceKind;
-  action: "escalated" | "reassigned";
+  /** "kept" is a manager's decision to leave the item where it is: nothing moved, but the decision shows. */
+  action: "escalated" | "kept" | "reassigned";
   at: string;
   canTakeBack: boolean;
   coverActionId: number;
+  /** Who made a "kept" decision; null for a move the engine made or when the person is not known. */
+  decidedBy: PersonRef | null;
   from: PersonRef;
   itemId: string;
   itemType: ItemType;
@@ -114,10 +117,11 @@ function suggestionOf(entry: PlanEntry, mode: CoverMode): SuggestionDto {
 function movedOf(row: CoverActionRow, names: ReadonlyMap<number, string>, takenBack: ReadonlySet<number>): MovedDto {
   return {
     absenceKind: row.absenceKind,
-    action: row.action as "escalated" | "reassigned",
+    action: row.action as "escalated" | "kept" | "reassigned",
     at: row.createdAt.toISOString(),
     canTakeBack: canTakeBackMove(row.action, row.itemType),
     coverActionId: row.coverActionId,
+    decidedBy: row.actorKind === "user" ? { name: row.actorName, userId: row.actorUserId ?? 0 } : null,
     from: { name: names.get(row.fromUserId) ?? "Former staff member", userId: row.fromUserId },
     itemId: row.itemId,
     itemType: row.itemType,
@@ -136,6 +140,9 @@ export async function buildOverview(connection: Connection, caller: CoverCaller,
   const recent = await listRecentActions(connection, RECENT_DAYS);
   const takenBack = new Set(recent.filter((row) => row.action === "taken_back" && row.relatedActionId !== null).map((row) => row.relatedActionId as number));
   const moved = recent.filter((row) => (row.action === "reassigned" || row.action === "escalated") && !row.dryRun && mine(row.fromUserId));
+  // A kept decision moves nothing, so it is listed beside the moves (not counted as one) for the manager to see it landed.
+  const kept = recent.filter((row) => row.action === "kept" && !row.dryRun && mine(row.fromUserId));
+  const decided = [...moved, ...kept].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   const entries = view.plan.entries.filter((entry) => mine(entry.absent.userId));
   const away = view.absent.filter((person) => mine(person.userId));
   return {
@@ -163,7 +170,7 @@ export async function buildOverview(connection: Connection, caller: CoverCaller,
     calendar: holidayCalendarConfigured() ? "holidays" : "weekends_only",
     inactivity: { available: view.inactivityAvailable, days: inactivityDays(), reason: view.inactivityReason },
     mode,
-    moved: moved.map((row) => movedOf(row, names, takenBack)),
+    moved: decided.map((row) => movedOf(row, names, takenBack)),
     suggested: entries.map((entry) => suggestionOf(entry, mode)),
     today: view.today,
   };
