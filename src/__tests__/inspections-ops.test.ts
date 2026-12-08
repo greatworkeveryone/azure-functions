@@ -1855,3 +1855,88 @@ describe("applyInspectionOps capture-mode ops (CM1)", () => {
     expect(callsMatching("FROM dbo.InspectionRooms\n").some(([, s]) => s.includes(nullsLast))).toBe(true);
   });
 });
+
+// ── capture/fxb: addAttachment refuses a missing point; movePoint ────────────
+
+describe("applyInspectionOps addAttachment and movePoint (capture/fxb)", () => {
+  type OpsOut = { applied: string[]; rejected?: { id: string; reason: string }[] };
+  const draft = [
+    { match: "WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id", rows: [{ Revision: 1, Status: "draft" }] },
+    { match: "OUTPUT INSERTED.Revision", rows: [{ Revision: 2 }] },
+  ];
+  const BLOB = "inspections/0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f.jpg";
+  const attach = (id: string, pointId = "pt-1") => ({
+    id, inspectionId: 7, createdAt: "",
+    op: { type: "addAttachment", attachmentId: `att-${id}`, pointId, blobName: BLOB, fileName: "a.jpg", uploadedAt: "2026-12-08T00:00:00.000Z" },
+  });
+  const move = (id: string, pointId = "pt-1", roomId = "rm-2") => ({
+    id, inspectionId: 7, createdAt: "", op: { type: "movePoint", pointId, roomId },
+  });
+  const run = (inspectionStatus: string, ops: unknown[]) =>
+    applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: { inspectionId: 7, ops } }), makeContext());
+
+  it("refuses an addAttachment whose point is not in this inspection and still applies the rest of the batch", async () => {
+    mockDb([...draft, { match: "SELECT p.Id FROM dbo.InspectionPoints", rows: [] }]);
+    const res = await run("draft", [attach("op-1"), { id: "op-2", inspectionId: 7, createdAt: "", op: { type: "addLevel", levelId: "l1", name: "L1", addedAt: "2026-12-08T00:00:00.000Z" } }]);
+    const out = res.jsonBody as OpsOut;
+    expect(out.applied).toEqual(["op-2"]);
+    expect(out.rejected).toEqual([{ id: "op-1", reason: "The issue this photo belongs to was not found" }]);
+    expect(callsMatching("INSERT INTO dbo.InspectionAttachments")).toHaveLength(0);
+    expect(callsMatching("INSERT INTO dbo.InspectionOperationLog")).toHaveLength(1);
+  });
+
+  it("applies an addAttachment for a point that exists, guarded so a replay of the same record writes nothing new", async () => {
+    mockDb([...draft, { match: "SELECT p.Id FROM dbo.InspectionPoints", rows: [{ Id: "pt-1" }] }]);
+    const out = (await run("draft", [attach("op-1"), attach("op-2")])).jsonBody as OpsOut;
+    expect(out.applied).toEqual(["op-1", "op-2"]);
+    expect(out.rejected).toBeUndefined();
+    const [insert] = callsMatching("INSERT INTO dbo.InspectionAttachments");
+    expect(insert[1]).toContain("IF NOT EXISTS (SELECT 1 FROM dbo.InspectionAttachments WHERE Id = @Id AND PointId = @PointId)");
+  });
+
+  it("movePoint moves the point, stamps LastModifiedAt and logs the op with its actor", async () => {
+    mockDb([
+      ...draft,
+      { match: "SELECT p.RoomId", rows: [{ RoomId: "rm-1" }] },
+      { match: "SELECT r.Id FROM dbo.InspectionRooms", rows: [{ Id: "rm-2" }] },
+      { match: "FROM dbo.AppUsers WHERE EntraOid", rows: [{ UserID: 42, DisplayName: "Test User" }] },
+    ]);
+    const out = (await run("draft", [move("op-1")])).jsonBody as OpsOut;
+    expect(out.applied).toEqual(["op-1"]);
+    const [update] = callsMatching("UPDATE dbo.InspectionPoints SET RoomId");
+    expect(update[1]).toContain("LastModifiedAt = SYSUTCDATETIME()");
+    expect(update[2].map((p) => p.value)).toEqual(["pt-1", "rm-2"]);
+    const [log] = callsMatching("INSERT INTO dbo.InspectionOperationLog");
+    const logged = Object.fromEntries(log[2].map((p) => [p.name, p.value]));
+    expect(logged).toMatchObject({ OpId: "op-1", OpType: "movePoint", ActorUserId: 42, ActorName: "Test User" });
+  });
+
+  it("movePoint into a room outside this inspection is refused and writes nothing", async () => {
+    mockDb([...draft, { match: "SELECT p.RoomId", rows: [{ RoomId: "rm-1" }] }, { match: "SELECT r.Id FROM dbo.InspectionRooms", rows: [] }]);
+    const out = (await run("draft", [move("op-1", "pt-1", "rm-foreign")])).jsonBody as OpsOut;
+    expect(out.applied).toEqual([]);
+    expect(out.rejected).toEqual([{ id: "op-1", reason: "The room to move this issue to was not found" }]);
+    expect(callsMatching("UPDATE dbo.InspectionPoints SET RoomId")).toHaveLength(0);
+  });
+
+  it("movePoint of a point outside this inspection is refused and writes nothing", async () => {
+    mockDb([...draft, { match: "SELECT p.RoomId", rows: [] }, { match: "SELECT r.Id FROM dbo.InspectionRooms", rows: [{ Id: "rm-2" }] }]);
+    const out = (await run("draft", [move("op-1", "pt-foreign")])).jsonBody as OpsOut;
+    expect(out.rejected).toEqual([{ id: "op-1", reason: "The issue to move was not found" }]);
+    expect(callsMatching("UPDATE dbo.InspectionPoints SET RoomId")).toHaveLength(0);
+  });
+
+  it("movePoint to the room it is already in is applied and writes nothing", async () => {
+    mockDb([...draft, { match: "SELECT p.RoomId", rows: [{ RoomId: "rm-2" }] }, { match: "SELECT r.Id FROM dbo.InspectionRooms", rows: [{ Id: "rm-2" }] }]);
+    const out = (await run("draft", [move("op-1")])).jsonBody as OpsOut;
+    expect(out.applied).toEqual(["op-1"]);
+    expect(callsMatching("UPDATE dbo.InspectionPoints SET RoomId")).toHaveLength(0);
+  });
+
+  it("movePoint on a non-draft inspection is refused for the whole batch", async () => {
+    mockDb([{ match: "WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id", rows: [{ Revision: 1, Status: "complete" }] }]);
+    const res = await run("complete", [move("op-1")]);
+    expect(res.status).toBe(409);
+    expect(callsMatching("UPDATE dbo.InspectionPoints SET RoomId")).toHaveLength(0);
+  });
+});
