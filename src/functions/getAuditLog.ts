@@ -29,6 +29,8 @@ export async function getAuditLog(
     area = request.query.get("area") ?? "",
     search = (request.query.get("search") ?? "").trim(),
     building = request.query.get("buildingId"),
+    subjectType = request.query.get("subjectType"),
+    subjectId = request.query.get("subjectId"),
     from = request.query.get("from"),
     to = request.query.get("to");
   if (
@@ -41,6 +43,10 @@ export async function getAuditLog(
       (!Number.isInteger(Number(building)) ||
         !Number(building) ||
         Math.abs(Number(building)) > 2147483647)) ||
+    // A record filter is a pair: both or neither. The type is a code word, the id is bounded text; both are bound as parameters.
+    (subjectType === null) !== (subjectId === null) ||
+    (subjectType !== null && !/^[a-z_]{1,40}$/.test(subjectType)) ||
+    (subjectId !== null && (subjectId.length < 1 || subjectId.length > 128)) ||
     request.query.has("format")
   )
     return badRequest("Invalid audit filters");
@@ -71,6 +77,19 @@ export async function getAuditLog(
   if (building !== null) {
     predicates.push("BuildingId=@Building");
     params.push({ name: "Building", type: TYPES.Int, value: Number(building) });
+  }
+  if (subjectType !== null && subjectId !== null) {
+    // Applied to the feed that is already limited to what this reader may see, so it can only narrow, never widen.
+    // A job's history also takes the money records raised against it (JobId is null for Facilities readers).
+    predicates.push(
+      subjectType === "job"
+        ? "((SubjectType=@SubjectType AND SubjectId=@SubjectId) OR JobId=TRY_CONVERT(INT,@SubjectId))"
+        : "(SubjectType=@SubjectType AND SubjectId=@SubjectId)",
+    );
+    params.push(
+      { name: "SubjectType", type: TYPES.NVarChar, value: subjectType },
+      { name: "SubjectId", type: TYPES.NVarChar, value: subjectId },
+    );
   }
   if (fromDay) {
     predicates.push("OccurredAt>=@From");
@@ -103,7 +122,7 @@ export async function getAuditLog(
     });
   }
   const WHERE_SQL = predicates.length ? `WHERE ${predicates.join(" AND ")}` : "";
-  const feed = search
+  const FEED_SQL = search
     ? `AuditFeed AS (${AUDIT_UNION_SQL}), Feed AS (${AUDIT_LABELLED_SQL})`
     : `AuditFeed AS (${AUDIT_UNION_SQL}), Feed AS (SELECT * FROM AuditFeed)`;
   let connection;
@@ -111,12 +130,12 @@ export async function getAuditLog(
     connection = await createRequestConnection(auth.token);
     const rows = await executeQuery(
       connection,
-      `WITH ${feed}, Paged AS (SELECT ${AUDIT_COLUMNS} FROM Feed ${WHERE_SQL} ORDER BY OccurredAt DESC,AuditKey DESC OFFSET @Offset ROWS FETCH NEXT 50 ROWS ONLY) ${AUDIT_NAME_SQL}`,
+      `WITH ${FEED_SQL}, Paged AS (SELECT ${AUDIT_COLUMNS} FROM Feed ${WHERE_SQL} ORDER BY OccurredAt DESC,AuditKey DESC OFFSET @Offset ROWS FETCH NEXT 50 ROWS ONLY) ${AUDIT_NAME_SQL}`,
       params,
     );
     const count = await executeQuery(
       connection,
-      `WITH ${feed} SELECT COUNT_BIG(*) AS Total FROM Feed ${WHERE_SQL}`,
+      `WITH ${FEED_SQL} SELECT COUNT_BIG(*) AS Total FROM Feed ${WHERE_SQL}`,
       params,
     );
     return {
