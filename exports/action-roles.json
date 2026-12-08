@@ -452,6 +452,13 @@
     "director",
     "facilities_manager"
   ],
+  "recordLetter": [
+    "accounts",
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director"
+  ],
   "recordOptionNotice": [
     "accounts",
     "accounts_manager",

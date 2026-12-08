@@ -33,6 +33,8 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   "procedure.authority_changed": "Procedure authority changed",
   "service_schedule.mark_serviced": "Service marked done",
   "service_schedule.skip_due": "Service skipped",
+  "tenancy.letter_copied": "Letter copied",
+  "tenancy.letter_printed": "Letter printed",
 };
 
 const words = (text: string) => text.replaceAll("_", " ").trim();

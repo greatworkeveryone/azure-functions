@@ -421,6 +421,11 @@ export const ACTION_ROLES = {
     routes: ["promoteEmailToJobUpdate", "recordEmailQuoteDecision"],
     why: "File an email reply on a job, or record a director's emailed decision (PROMOTE_EMAIL_ROLES, emails.ts).",
   },
+  recordLetter: {
+    gate: TENANCY_DESK,
+    routes: ["recordTenancyLetter"],
+    why: "Write a letter: a printed or copied letter to a tenant is recorded on the tenancy (template name, who, when; never the text). The same people who may open Write a letter (viewTenancy).",
+  },
   recordPayment: {
     gate: [A.ACCOUNTS_APPROVAL],
     refused: [A.ADMIN],
