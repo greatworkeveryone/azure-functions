@@ -433,4 +433,42 @@ describe("getApprovalLimits", () => {
     const res = await getApprovalLimits(makeRequest(undefined), ctx);
     expect(res.jsonBody).toMatchObject({ varianceMargin: { capDollars: 1000, marginPercent: 10 } });
   });
+
+  it("says who last changed each limit and when, and how many people hold each role (read only)", async () => {
+    rules(PROD_AFTER_121);
+    as("accounts");
+    mockSql([
+      { match: /FROM dbo\.DecisionLedger/, rows: [{ ActorName: "Johanne Roe", OccurredAt: "2026-11-02T01:00:00.000Z", SubjectId: "accounts_manager" }] },
+      { match: /FROM dbo\.AppUsers/, rows: [{ People: 3, Role: "Accounts_Manager" }, { People: 1, Role: "director" }] },
+    ]);
+
+    const res = await getApprovalLimits(makeRequest(undefined), ctx);
+
+    const rows = (res.jsonBody as { approvalLimits: Record<string, unknown>[] }).approvalLimits;
+    expect(rows.find((r) => r.roleName === "accounts_manager")).toMatchObject({
+      lastChangedAt: "2026-11-02T01:00:00.000Z",
+      lastChangedBy: "Johanne Roe",
+      peopleCount: 3,
+    });
+    expect(rows.find((r) => r.roleName === "director")).toMatchObject({ lastChangedAt: null, lastChangedBy: null, peopleCount: 1 });
+    expect(rows.find((r) => r.roleName === "cfo")).toMatchObject({ peopleCount: 0 });
+    // Reads only: nothing was written, and the limits themselves are unchanged.
+    expect(ran(/\b(INSERT|UPDATE|DELETE|MERGE)\b/i)).toBe(false);
+    expect(rows.find((r) => r.roleName === "accounts_manager")?.maxApprovalAmount).toBe(20000);
+  });
+
+  it("still answers with the limits when the history or headcount cannot be read", async () => {
+    rules(PROD_AFTER_121);
+    as("accounts");
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+      if (/DecisionLedger|AppUsers/.test(sql)) throw new Error("no ledger");
+      return [];
+    });
+
+    const res = await getApprovalLimits(makeRequest(undefined), ctx);
+
+    expect(res.status).toBe(200);
+    const rows = (res.jsonBody as { approvalLimits: Record<string, unknown>[] }).approvalLimits;
+    expect(rows.find((r) => r.roleName === "admin")).toMatchObject({ lastChangedAt: null, lastChangedBy: null, maxApprovalAmount: 50000, peopleCount: null });
+  });
 });
