@@ -73,8 +73,13 @@ function wrToParams(wr: MyWorkRequest) {
 // ── DB upsert helper ──────────────────────────────────────────────────────────
 // Uses MERGE so each WR is one round-trip instead of SELECT + UPDATE/INSERT.
 
-export async function upsertWorkRequest(connection: Connection, wr: MyWorkRequest): Promise<void> {
-  await executeQuery(connection,
+export type UpsertOutcome = "inserted" | "changed" | "unchanged";
+
+// BL-10: a building, tenant or contact name that comes back blank keeps the stored one. The outcome says
+// whether the row was new, differed in what myBuildings last modified or its status/building/tenant/contact,
+// or only had its sync stamp refreshed, so the sync can report changed-row counts.
+export async function upsertWorkRequest(connection: Connection, wr: MyWorkRequest): Promise<UpsertOutcome> {
+  const rows = await executeQuery(connection,
     `MERGE INTO WorkRequests WITH (HOLDLOCK) AS target
      USING (SELECT @WorkRequestID AS WorkRequestID) AS source
        ON target.WorkRequestID = source.WorkRequestID
@@ -82,11 +87,11 @@ export async function upsertWorkRequest(connection: Connection, wr: MyWorkReques
        UPDATE SET
          JobCode=@JobCode,
          BuildingID=COALESCE(@BuildingID, target.BuildingID),
-         BuildingName=COALESCE(@BuildingName, target.BuildingName),
-         LevelName=@LevelName, TenantName=@TenantName, Category=@Category,
+         BuildingName=COALESCE(NULLIF(LTRIM(RTRIM(@BuildingName)), ''), target.BuildingName),
+         LevelName=@LevelName, TenantName=COALESCE(NULLIF(LTRIM(RTRIM(@TenantName)), ''), target.TenantName), Category=@Category,
          Type=@Type, SubType=@SubType, StatusID=@StatusID, Status=@Status,
          Priority=@Priority, Details=@Details, ExactLocation=@ExactLocation,
-         ContactName=@ContactName, ContactPhone=@ContactPhone, ContactEmail=@ContactEmail,
+         ContactName=COALESCE(NULLIF(LTRIM(RTRIM(@ContactName)), ''), target.ContactName), ContactPhone=@ContactPhone, ContactEmail=@ContactEmail,
          AssignedTo=@AssignedTo, TotalCost=@TotalCost, CostNotToExceed=@CostNotToExceed,
          WorkBeganDate=@WorkBeganDate, ExpectedCompletionDate=@ExpectedCompletionDate,
          ActualCompletionDate=@ActualCompletionDate, LastModifiedDate=@LastModifiedDate,
@@ -104,9 +109,21 @@ export async function upsertWorkRequest(connection: Connection, wr: MyWorkReques
                @Priority, @Details, @ExactLocation, @ContactName, @ContactPhone, @ContactEmail,
                @AssignedTo, @TotalCost, @CostNotToExceed, @WorkBeganDate, @ExpectedCompletionDate,
                @ActualCompletionDate, @LastModifiedDate, @WorkNotes, @PersonAffected,
-               GETUTCDATE(), GETUTCDATE(), GETUTCDATE());`,
+               GETUTCDATE(), GETUTCDATE(), GETUTCDATE())
+     OUTPUT $action AS MergeAction,
+            CASE WHEN $action = 'UPDATE' AND (
+              ISNULL(CONVERT(nvarchar(4000), deleted.LastModifiedDate), N'') = ISNULL(CONVERT(nvarchar(4000), inserted.LastModifiedDate), N'')
+              AND ISNULL(CONVERT(nvarchar(4000), deleted.StatusID), N'') = ISNULL(CONVERT(nvarchar(4000), inserted.StatusID), N'')
+              AND ISNULL(CONVERT(nvarchar(4000), deleted.BuildingName), N'') = ISNULL(CONVERT(nvarchar(4000), inserted.BuildingName), N'')
+              AND ISNULL(CONVERT(nvarchar(4000), deleted.TenantName), N'') = ISNULL(CONVERT(nvarchar(4000), inserted.TenantName), N'')
+              AND ISNULL(CONVERT(nvarchar(4000), deleted.ContactName), N'') = ISNULL(CONVERT(nvarchar(4000), inserted.ContactName), N'')
+            ) THEN 0 ELSE 1 END AS RowChanged;`,
     wrToParams(wr)
   );
+  const out = rows[0];
+  if (!out) return "unchanged";
+  if (out.MergeAction === "INSERT") return "inserted";
+  return Number(out.RowChanged) === 1 ? "changed" : "unchanged";
 }
 
 // ── GET /api/getWorkRequests?buildingId=xxx[&statusId=x][&category=x][&force=true][&unlinkedOnly=true] ──

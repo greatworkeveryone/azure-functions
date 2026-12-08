@@ -1,70 +1,32 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { TYPES } from "tedious";
 import { createRequestConnection, executeQuery, closeConnection, SqlParam } from "../db";
-import { fetchAllContractors, createOrUpdateContractors, MyContractor } from "../mybuildings-client";
+import { fetchAllContractors, MyContractor } from "../mybuildings-client";
 import { AppRole, extractToken, requireRole, unauthorizedResponse, errorResponse } from "../auth";
 import { record } from "../ledger";
 import { resolveLedgerActor } from "../ledger/actor";
+import { inTransaction, txOk } from "../assetRegisterSupport";
 import { contactDetailsChanged, SYNC_CHANGED_BY } from "../contractorContactHold";
+import { contractorPushEnabled } from "../contractorPush";
 
-interface UpdateContractorsBody {
-  Contractors?: unknown;
-  contractors?: unknown;
-}
-
-// Only these reach myBuildings; anything else in the body is dropped.
-const CONTRACTOR_STRING_FIELDS = [
-  "ThirdPartySystem_ContractorID", "ContractorName", "ContractorComments", "ContractorCategory",
-  "ABN", "EmailAddress", "PhoneNumber", "MobileNumber", "ContactFirstName", "ContactLastName",
+// Columns the sync copies from myBuildings, in the order the ledger shows them. The `param` is the
+// name contractorToParams uses; the stored column is `column`.
+const SYNC_FIELDS = [
+  { column: "ThirdPartySystem_ContractorID", param: "ThirdPartyContractorID" },
+  { column: "ContractorName", param: "ContractorName" },
+  { column: "ContractorComments", param: "ContractorComments" },
+  { column: "ContractorCategory", param: "ContractorCategory" },
+  { column: "ABN", param: "ABN" },
+  { column: "Active", param: "Active" },
+  { column: "Suspended", param: "Suspended" },
+  { column: "EmailAddress", param: "EmailAddress" },
+  { column: "PhoneNumber", param: "PhoneNumber" },
+  { column: "MobileNumber", param: "MobileNumber" },
+  { column: "ContactFirstName", param: "ContactFirstName" },
+  { column: "ContactLastName", param: "ContactLastName" },
 ] as const;
-const CONTRACTOR_BOOL_FIELDS = ["Active", "Suspended"] as const;
-const MAX_CONTRACTORS_PER_CALL = 100;
-const MAX_STRING_LENGTH = 500;
 
-type SanitiseResult = { ok: true; contractors: MyContractor[] } | { ok: false; error: string };
-
-/** Allowlisted, size-capped copy of the request's contractors, or why not. */
-export function sanitiseContractors(body: unknown): SanitiseResult {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Body must be an object" };
-  const b = body as UpdateContractorsBody;
-  const raw = b.Contractors ?? b.contractors ?? [body];
-  if (!Array.isArray(raw)) return { ok: false, error: "Contractors must be an array" };
-  if (raw.length === 0) return { ok: false, error: "Contractors must not be empty" };
-  if (raw.length > MAX_CONTRACTORS_PER_CALL) return { ok: false, error: `At most ${MAX_CONTRACTORS_PER_CALL} contractors per request` };
-
-  const contractors: MyContractor[] = [];
-  for (const [i, item] of raw.entries()) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, error: `Contractors[${i}] must be an object` };
-    const src = item as Record<string, unknown>;
-    const out: MyContractor = {};
-    if (src.ContractorID !== undefined) {
-      if (typeof src.ContractorID !== "number" || !Number.isInteger(src.ContractorID) || src.ContractorID <= 0) {
-        return { ok: false, error: `Contractors[${i}].ContractorID must be a positive integer` };
-      }
-      out.ContractorID = src.ContractorID;
-    }
-    for (const field of CONTRACTOR_STRING_FIELDS) {
-      const v = src[field];
-      if (v === undefined || v === null) continue;
-      if (typeof v !== "string") return { ok: false, error: `Contractors[${i}].${field} must be a string` };
-      if (v.length > MAX_STRING_LENGTH) return { ok: false, error: `Contractors[${i}].${field} exceeds ${MAX_STRING_LENGTH} characters` };
-      out[field] = v;
-    }
-    for (const field of CONTRACTOR_BOOL_FIELDS) {
-      const v = src[field];
-      if (v === undefined || v === null) continue;
-      if (typeof v !== "boolean") return { ok: false, error: `Contractors[${i}].${field} must be true or false` };
-      out[field] = v;
-    }
-    if (Object.keys(out).length === 0) return { ok: false, error: `Contractors[${i}] has no recognised fields` };
-    contractors.push(out);
-  }
-  return { ok: true, contractors };
-}
-
-function contractorSubjectId(c: MyContractor): number | string {
-  return c.ContractorID ?? c.ThirdPartySystem_ContractorID ?? "new";
-}
+const comparable = (v: unknown) => (typeof v === "string" ? v.trim() : v ?? null);
 
 // POST /api/syncContractors - fetch from myBuildings and upsert into SQL
 async function syncContractors(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
@@ -81,28 +43,51 @@ async function syncContractors(request: HttpRequest, context: InvocationContext)
     context.log(`Fetched ${contractors.length} contractors`);
 
     connection = await createRequestConnection(token);
+    const actor = await resolveLedgerActor(request, connection);
+    if (!actor) return unauthorizedResponse();
+    const conn = connection;
+    // BL-8: with the push off, a Floorplan edit exists only here. Its row is left alone until the push is on.
+    const pushOn = contractorPushEnabled();
     let inserted = 0;
     let updated = 0;
+    let changed = 0;
+    const heldForFloorplanEdits: { ContractorID: number | undefined; ContractorName: string | null }[] = [];
 
     for (const c of contractors) {
-      const existing = await executeQuery(connection,
-        "SELECT Id, EmailAddress, ABN FROM Contractors WHERE ContractorID = @ContractorID",
+      const existing = await executeQuery(conn,
+        `SELECT Id, ${SYNC_FIELDS.map((f) => f.column).join(", ")},
+           CASE WHEN UpdatedAt > COALESCE(LastSyncedAt, '19000101') THEN 1 ELSE 0 END AS EditedSinceSync
+         FROM Contractors WHERE ContractorID = @ContractorID`,
         [{ name: "ContractorID", type: TYPES.Int, value: c.ContractorID }]
       );
 
       const p = contractorToParams(c);
 
       if (existing.length > 0) {
+        const row = existing[0];
+        if (!pushOn && Number(row.EditedSinceSync) === 1) {
+          heldForFloorplanEdits.push({ ContractorID: c.ContractorID, ContractorName: (row.ContractorName as string | null) ?? null });
+          continue;
+        }
+        const before: Record<string, unknown> = {};
+        const after: Record<string, unknown> = {};
+        for (const f of SYNC_FIELDS) {
+          const next = p.find((x) => x.name === f.param)?.value ?? null;
+          if (comparable(row[f.column]) !== comparable(next)) {
+            before[f.column] = row[f.column] ?? null;
+            after[f.column] = next;
+          }
+        }
         // SECA-04 / REV-07: a changed email or ABN arriving from myBuildings starts the same hold an edit here
         // does. Nobody in Floorplan made the change, so nobody can tick past it as its editor.
         const holds = contactDetailsChanged(
-          { ABN: existing[0].ABN as string | null, EmailAddress: existing[0].EmailAddress as string | null },
+          { ABN: row.ABN as string | null, EmailAddress: row.EmailAddress as string | null },
           { ABN: c.ABN ?? null, EmailAddress: c.EmailAddress ?? null },
         );
         const HOLD_COLUMNS = holds
           ? ", ContactChangedAt=SYSUTCDATETIME(), ContactChangedBy=@ChangedBy, ContactChangedByOid=NULL, ContactConfirmedAt=NULL, ContactConfirmedBy=NULL"
           : "";
-        await executeQuery(connection,
+        const write = () => executeQuery(conn,
           `UPDATE Contractors SET
            ThirdPartySystem_ContractorID=@ThirdPartyContractorID,
            ContractorName=@ContractorName, ContractorComments=@ContractorComments,
@@ -112,9 +97,26 @@ async function syncContractors(request: HttpRequest, context: InvocationContext)
            ContactFirstName=@ContactFirstName, ContactLastName=@ContactLastName,
            LastSyncedAt=GETUTCDATE(), UpdatedAt=GETUTCDATE()${HOLD_COLUMNS}
            WHERE ContractorID=@ContractorID`, holds ? [...p, { name: "ChangedBy", type: TYPES.NVarChar, value: SYNC_CHANGED_BY }] : p);
+        if (Object.keys(after).length === 0) {
+          await write();
+        } else {
+          // The change and its record commit together: no ledger row, no change.
+          await inTransaction(conn, async () => {
+            await write();
+            await record(conn, {
+              action: "contractor.sync",
+              actor,
+              after,
+              before,
+              subject: { id: c.ContractorID as number, type: "contractor" },
+            });
+            return txOk(undefined);
+          });
+          changed++;
+        }
         updated++;
       } else {
-        await executeQuery(connection,
+        await executeQuery(conn,
           `INSERT INTO Contractors (ContractorID, ThirdPartySystem_ContractorID,
            ContractorName, ContractorComments, ContractorCategory, ABN, Active,
            Suspended, EmailAddress, PhoneNumber, MobileNumber,
@@ -128,8 +130,11 @@ async function syncContractors(request: HttpRequest, context: InvocationContext)
         inserted++;
       }
     }
+    if (heldForFloorplanEdits.length > 0) {
+      context.warn(`syncContractors left ${heldForFloorplanEdits.length} contractor(s) alone: edited in Floorplan since the last sync and the push to myBuildings is off`);
+    }
 
-    return { status: 200, jsonBody: { message: "Sync complete", total: contractors.length, inserted, updated } };
+    return { status: 200, jsonBody: { message: "Sync complete", total: contractors.length, inserted, updated, changed, heldForFloorplanEdits } };
   } catch (error: any) {
     context.error("Sync failed:", error.message);
     return errorResponse("Sync failed", error.message);
@@ -186,46 +191,6 @@ async function getContractors(request: HttpRequest, context: InvocationContext):
   }
 }
 
-// PUT /api/updateContractors - create/update via myBuildings API
-async function handleUpdateContractors(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
-  const token = extractToken(request);
-  if (!token) return unauthorizedResponse();
-
-  const denied = await requireRole(request, [AppRole.FACILITIES_APPROVAL]);
-  if (denied) return denied;
-
-  let connection;
-  try {
-    const body: unknown = await request.json().catch(() => null);
-    const sanitised = sanitiseContractors(body);
-    if (!sanitised.ok) return { status: 400, jsonBody: { error: sanitised.error } };
-    const { contractors } = sanitised;
-
-    connection = await createRequestConnection(token);
-    const actor = await resolveLedgerActor(request, connection);
-    if (!actor) return unauthorizedResponse();
-
-    context.log(`Updating ${contractors.length} contractors via myBuildings API...`);
-    const result = await createOrUpdateContractors(contractors);
-
-    // One ledger row per contractor: what Floorplan sent, after the write succeeded.
-    for (const c of contractors) {
-      await record(connection, {
-        action: "contractor.update",
-        actor,
-        after: c,
-        subject: { id: contractorSubjectId(c), type: "contractor" },
-      });
-    }
-    return { status: 200, jsonBody: { message: "Contractors updated", result } };
-  } catch (error: any) {
-    context.error("Update failed:", error.message);
-    return errorResponse("Update failed", error.message);
-  } finally {
-    if (connection) closeConnection(connection);
-  }
-}
-
 function contractorToParams(c: MyContractor) {
   return [
     { name: "ContractorID", type: TYPES.Int, value: c.ContractorID ?? null },
@@ -246,4 +211,3 @@ function contractorToParams(c: MyContractor) {
 
 app.http("syncContractors", { methods: ["POST"], authLevel: "anonymous", handler: syncContractors });
 app.http("getContractors", { methods: ["GET"], authLevel: "anonymous", handler: getContractors });
-app.http("updateContractors", { methods: ["PUT"], authLevel: "anonymous", handler: handleUpdateContractors });

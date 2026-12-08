@@ -62,6 +62,7 @@ export function parseContractorDetails(body: Record<string, unknown>): ParseResu
 }
 
 // Staging never writes to the real myBuildings, whatever the setting says (config/stagingGuard.ts).
+// The same rule lives in contractorPush.ts for syncContractors; staging-guards.test.ts pins this copy's text.
 const pushEnabled = () => !isStaging() && process.env.MYBUILDINGS_CONTRACTOR_PUSH !== "false";
 
 /** An email or ABN change is the one that redirects money, so it starts the SECA-04 hold (contractorContactHold.ts). */

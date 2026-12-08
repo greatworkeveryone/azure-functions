@@ -16,14 +16,14 @@ import { fetchWorkRequests } from "../mybuildings-client";
 import { AppRole, extractToken, requireRole, unauthorizedResponse, errorResponse } from "../auth";
 import { toMyBuildingsDate, TWO_YEARS_MS } from "../mybuildings-dates";
 import { upsertWorkRequest } from "./workRequests";
-import { assertResolvedWithinThreshold, resolveAll } from "../sync-helpers";
+import { assertResolvedWithinThreshold, resolveAll, warnOnUnexpectedChangeVolume } from "../sync-helpers";
 import { Sentry } from "../sentry";
 import { runTimer } from "../timerRuns";
 import { errorMessage } from "../errorMessage";
 
 // ── Core sync logic ───────────────────────────────────────────────────────────
 
-async function runSync(token: string, force: boolean, context: InvocationContext): Promise<{ total: number; syncFrom: string }> {
+async function runSync(token: string, force: boolean, context: InvocationContext): Promise<{ changed: number; total: number; syncFrom: string }> {
   const connection = await createRequestConnection(token);
   try {
     // Use the oldest WRsLastSyncedAt across all buildings as the incremental
@@ -62,9 +62,15 @@ async function runSync(token: string, force: boolean, context: InvocationContext
     }
     assertResolvedWithinThreshold(unresolvedCount, workRequests.length);
 
+    let inserted = 0;
+    let changed = 0;
     for (const wr of resolved) {
-      await upsertWorkRequest(connection, wr);
+      const outcome = await upsertWorkRequest(connection, wr);
+      if (outcome === "inserted") inserted++;
+      if (outcome !== "unchanged") changed++;
     }
+    context.log(`syncAllWorkRequests: ${inserted} inserted, ${changed - inserted} changed, ${workRequests.length - changed} unchanged`);
+    warnOnUnexpectedChangeVolume(context, "syncAllWorkRequests", { changed, inserted, total: workRequests.length, updated: changed - inserted });
 
     // Only stamp buildings that were already stamped. Never-synced buildings
     // (WRsLastSyncedAt IS NULL) must remain NULL so their first per-building
@@ -74,7 +80,7 @@ async function runSync(token: string, force: boolean, context: InvocationContext
       "UPDATE Buildings SET WRsLastSyncedAt=GETUTCDATE() WHERE WRsLastSyncedAt IS NOT NULL"
     );
 
-    return { total: workRequests.length, syncFrom: dateStr };
+    return { changed, total: workRequests.length, syncFrom: dateStr };
   } finally {
     closeConnection(connection);
   }
@@ -96,8 +102,8 @@ export async function syncAllWorkRequestsTimer(timer: Timer, context: Invocation
   }
   try {
     const token = process.env.MYBUILDINGS_BEARER_TOKEN!;
-    const { total, syncFrom } = await runSync(token, false, context);
-    context.log(`syncAllWorkRequests timer complete: ${total} WRs upserted since ${syncFrom}`);
+    const { changed, total, syncFrom } = await runSync(token, false, context);
+    context.log(`syncAllWorkRequests timer complete: ${total} WRs upserted (${changed} changed) since ${syncFrom}`);
   } catch (error: unknown) {
     const message = errorMessage(error);
     context.error("syncAllWorkRequests timer failed:", message);
@@ -119,10 +125,10 @@ async function syncAllWorkRequestsHttp(request: HttpRequest, context: Invocation
   const force = request.query.get("force") === "true";
 
   try {
-    const { total, syncFrom } = await runSync(token, force, context);
+    const { changed, total, syncFrom } = await runSync(token, force, context);
     return {
       status: 200,
-      jsonBody: { message: "Sync complete", total, syncFrom, force },
+      jsonBody: { message: "Sync complete", total, changed, syncFrom, force },
     };
   } catch (error: any) {
     context.error("syncAllWorkRequests failed:", error.message);

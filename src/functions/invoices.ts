@@ -32,6 +32,7 @@ import { formatDocNumber, nameToAcronym } from "../doc-number";
 import { resolveActivePlannerTasks } from "../planner";
 import { advanceJobStatus } from "../jobStatusHelpers";
 import { JobEvent } from "../jobStatusMachine";
+import { keepStoredIfBlank, warnOnUnexpectedChangeVolume } from "../sync-helpers";
 import { syncJobActionTriggersStandalone } from "../jobPlannerSync";
 import { MAX_LIST_ROWS, paginationSqlSuffix, parsePagination } from "../pagination";
 import { changedWords, decideApprovalAmountEdit, fieldChanges } from "../edit-effects";
@@ -129,6 +130,14 @@ interface MarkJobInvoiceMyobCreatedBody {
 }
 interface UnmarkJobInvoiceMyobCreatedBody { JobInvoiceID: number }
 
+// Columns the mirror sync copies; a name that arrives blank must not blank what is stored (BL-10).
+const INVOICE_MIRRORED = [
+  "InvoiceNumber", "WorkRequestID", "JobCode", "BuildingName", "BuildingID", "ContractorName", "ContractorID", "InvoiceAmount",
+  "GSTAmount", "TotalAmount", "InvoiceDate", "DateApproved", "StatusID", "Status", "InvoicePDFURL", "GLAccountCode",
+] as const;
+const INVOICE_KEEP_IF_BLANK = new Set<string>(["BuildingName", "ContractorName"]);
+const sameText = (a: unknown, b: unknown) => (a == null ? "" : String(a).trim()) === (b == null ? "" : String(b).trim());
+
 // POST /api/syncInvoices - fetch from myBuildings and upsert into SQL
 async function syncInvoices(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
@@ -154,21 +163,28 @@ async function syncInvoices(request: HttpRequest, context: InvocationContext): P
     connection = await createRequestConnection(token);
     let inserted = 0;
     let updated = 0;
+    let changed = 0;
 
     for (const inv of invoices) {
       const existing = await executeQuery(connection,
-        "SELECT Id FROM Invoices WHERE InvoiceID = @InvoiceID",
+        `SELECT Id, ${INVOICE_MIRRORED.join(", ")} FROM Invoices WHERE InvoiceID = @InvoiceID`,
         [{ name: "InvoiceID", type: TYPES.Int, value: inv.InvoiceID }]
       );
 
       const p = invoiceToParams(inv);
 
       if (existing.length > 0) {
+        const row = existing[0];
+        const differs = INVOICE_MIRRORED.some((column) => {
+          const next = p.find((x) => x.name === column)?.value ?? null;
+          return !sameText(INVOICE_KEEP_IF_BLANK.has(column) ? keepStoredIfBlank(next, row[column]) : next, row[column]);
+        });
+        if (differs) changed++;
         await executeQuery(connection,
           `UPDATE Invoices SET
            InvoiceNumber=@InvoiceNumber, WorkRequestID=@WorkRequestID, JobCode=@JobCode,
-           BuildingName=@BuildingName, BuildingID=@BuildingID,
-           ContractorName=@ContractorName, ContractorID=@ContractorID,
+           BuildingName=COALESCE(NULLIF(LTRIM(RTRIM(@BuildingName)), ''), BuildingName), BuildingID=@BuildingID,
+           ContractorName=COALESCE(NULLIF(LTRIM(RTRIM(@ContractorName)), ''), ContractorName), ContractorID=@ContractorID,
            InvoiceAmount=@InvoiceAmount, GSTAmount=@GSTAmount, TotalAmount=@TotalAmount,
            InvoiceDate=@InvoiceDate, DateApproved=@DateApproved,
            StatusID=@StatusID, Status=@Status, InvoicePDFURL=@InvoicePDFURL,
@@ -189,10 +205,12 @@ async function syncInvoices(request: HttpRequest, context: InvocationContext): P
            @StatusID, @Status, @InvoicePDFURL, @GLAccountCode,
            GETUTCDATE(), GETUTCDATE(), GETUTCDATE())`, p);
         inserted++;
+        changed++;
       }
     }
 
-    return { status: 200, jsonBody: { message: "Sync complete", total: invoices.length, inserted, updated } };
+    warnOnUnexpectedChangeVolume(context, "syncInvoices", { changed, inserted, total: invoices.length, updated });
+    return { status: 200, jsonBody: { message: "Sync complete", total: invoices.length, inserted, updated, changed } };
   } catch (error: any) {
     context.error("Sync failed:", error.message);
     return errorResponse("Sync failed", error.message);

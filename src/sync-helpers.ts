@@ -88,3 +88,48 @@ export function extractCreatedWorkRequestId(response: unknown): number | undefin
   }
   return undefined;
 }
+
+// BL-10: a mirror sync that changes an unusual share of its rows in one run is a sign of a bad upstream
+// response, not of ordinary edits. The share reuses UNRESOLVED_THRESHOLD (5%), the fraction this file
+// already treats as "something is wrong"; the floor stops a 3-row sync from alarming on 1 change.
+// A first guess: tune it from the counts the runs log.
+export const CHANGED_ROWS_WARN_FRACTION = UNRESOLVED_THRESHOLD;
+export const CHANGED_ROWS_WARN_MIN = 20;
+
+export interface SyncCounts {
+  changed: number;
+  inserted: number;
+  total: number;
+  updated: number;
+}
+
+/** True when `changed` of `total` fetched rows is more than the run should normally touch. */
+export function unexpectedChangeVolume(changed: number, total: number): boolean {
+  return changed >= CHANGED_ROWS_WARN_MIN && total > 0 && changed / total > CHANGED_ROWS_WARN_FRACTION;
+}
+
+/** Logs a warning with the counts when a run changed an unexpected volume. Returns whether it did. */
+export function warnOnUnexpectedChangeVolume(
+  context: { warn: (...args: unknown[]) => void },
+  label: string,
+  counts: SyncCounts,
+): boolean {
+  if (!unexpectedChangeVolume(counts.changed, counts.total)) return false;
+  context.warn(
+    `${label}: changed ${counts.changed} of ${counts.total} fetched rows (${counts.inserted} inserted, ${counts.updated} updated), ` +
+      `over ${CHANGED_ROWS_WARN_FRACTION * 100}% and at least ${CHANGED_ROWS_WARN_MIN} rows. Check the myBuildings response before the next run.`,
+  );
+  return true;
+}
+
+/** Trimmed text; a blank or missing value becomes null. Mirrors the SQL COALESCE(NULLIF(LTRIM(RTRIM(x)), ''), stored). */
+export function textOrNull(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  const t = String(v).trim();
+  return t === "" ? null : t;
+}
+
+/** What a stored mirror column holds after a sync that must not blank it: the new value, else the old one. */
+export function keepStoredIfBlank(next: unknown, stored: unknown): string | null {
+  return textOrNull(next) ?? textOrNull(stored);
+}
