@@ -163,6 +163,7 @@ interface InspectionApiRoom {
   id: string;
   name: string;
   points: InspectionApiPoint[];
+  sortOrder: number;
 }
 
 interface InspectionApiLevel {
@@ -171,6 +172,7 @@ interface InspectionApiLevel {
   id: string;
   name: string;
   rooms: InspectionApiRoom[];
+  sortOrder: number;
 }
 
 interface InspectionApi {
@@ -316,6 +318,7 @@ async function loadInspection(connection: any, id: number): Promise<InspectionAp
       })),
       id: lid,
       name: lvl.Name as string,
+      sortOrder: (lvl.SortOrder as number | null) ?? 0,
       rooms: (roomsByLevel.get(lid) ?? []).map((room) => {
         const rid = room.Id as string;
         return {
@@ -330,6 +333,7 @@ async function loadInspection(connection: any, id: number): Promise<InspectionAp
           description: (room.Description as string | null) ?? undefined,
           id: rid,
           name: room.Name as string,
+          sortOrder: (room.SortOrder as number | null) ?? 0,
           points: (pointsByRoom.get(rid) ?? []).map((point) => {
             const pid = point.Id as string;
             const raisedJobIds = (jobsByPoint.get(pid) ?? []).map((r) => r.JobId as number);
