@@ -290,6 +290,11 @@ export const ACTION_ROLES = {
     routes: ["createKey", "updateKey", "deleteKey", "restoreKey", "reportKeyLost", "uploadKeyPhoto"],
     why: "Keep the key register (EDIT_KEYS_ROLES, keys.ts).",
   },
+  linkMoneyFiles: {
+    gate: [A.FACILITIES, A.FACILITIES_APPROVAL, A.ACCOUNTS, A.ACCOUNTS_APPROVAL, A.DIRECTOR],
+    routes: ["attachToPurchaseOrder", "detachFromPurchaseOrder", "attachToQuote", "detachFromQuote", "attachToInvoice", "detachFromInvoice", "claimEmailAttachment"],
+    why: "Link a file to a purchase order, quote or invoice, take one off, and claim an email's attachment onto a job. The baseline role may upload to a job it raised but never touches the money records' files.",
+  },
   editProcedures: {
     gate: [A.FACILITIES_APPROVAL, A.ACCOUNTS_APPROVAL],
     routes: ["saveProcedureDraft", "requestProcedureApproval"],

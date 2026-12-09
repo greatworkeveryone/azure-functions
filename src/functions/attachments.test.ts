@@ -41,7 +41,7 @@ jest.mock("../ledger/moneyDecisions", () => ({ jobScope: jest.fn().mockResolvedV
 type Handler = (req: HttpRequest, ctx: InvocationContext) => Promise<{ status?: number; jsonBody?: any }>;
 
 const db = require("../db") as { executeQuery: jest.Mock; commitTransaction: jest.Mock; rollbackTransaction: jest.Mock };
-const auth = require("../auth") as { extractToken: jest.Mock; rolesForRequest: jest.Mock; verifiedIdentityFromRequest: jest.Mock };
+const auth = require("../auth") as { requireRole: jest.Mock; extractToken: jest.Mock; rolesForRequest: jest.Mock; verifiedIdentityFromRequest: jest.Mock };
 const blob = require("../blob-storage") as { deleteBlob: jest.Mock; generateReadSasUrl: jest.Mock };
 const { app } = require("@azure/functions") as { app: { http: jest.Mock } };
 require("./attachments");
@@ -55,6 +55,8 @@ const claimEmailAttachment = registered("claimEmailAttachment");
 const deleteAttachment = registered("deleteAttachment");
 const getAttachments = registered("getAttachments");
 const attachToQuote = registered("attachToQuote");
+const LINK_ROUTES = ["attachToPurchaseOrder", "detachFromPurchaseOrder", "attachToQuote", "detachFromQuote", "attachToInvoice", "detachFromInvoice", "claimEmailAttachment"];
+const LINK_HANDLERS = new Map(LINK_ROUTES.map((n) => [n, registered(n)] as const));
 
 const UUID = "3f2c9a10-5b7e-4d21-9c8a-0e1f2a3b4c5d";
 const EMAIL_BLOB = `email-attachments/AAMkAGI2_T-VSAAA=/${UUID}.pdf`;
@@ -251,9 +253,39 @@ describe("uploadAttachment by someone with only the baseline role (U3)", () => {
     expect(sqlCalls()[0]).toMatch(/CreatedById = @Oid/);
   });
 
+  it("is refused for a work request, whatever its owner, and stores nothing", async () => {
+    auth.rolesForRequest.mockResolvedValue(["user"]);
+    auth.verifiedIdentityFromRequest.mockResolvedValue({ email: "u@rp", name: "Una", oid: "oid-una" });
+    const form = new FormData();
+    form.set("file", new File([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0])], "lobby.jpg", { type: "image/jpeg" }));
+    form.set("workRequestId", "99");
+    const res = await uploadAttachment({ headers: { get: () => null }, formData: async () => form, query: new URLSearchParams() } as unknown as HttpRequest, ctx);
+    expect(res.status).toBe(403);
+    expect(sqlCalls().some((sql) => /INSERT INTO Attachments/.test(sql))).toBe(false);
+  });
+
   it("does not look at ownership for facilities", async () => {
     auth.rolesForRequest.mockResolvedValue(["facilities"]);
     await uploadAttachment(upload("12"), ctx);
     expect(sqlCalls().some((sql) => /CreatedById = @Oid/.test(sql))).toBe(false);
+  });
+});
+
+describe("money-record file links are closed to the baseline role", () => {
+  const { rolesPassGate, forbiddenResponse } = jest.requireActual("../auth") as typeof import("../auth");
+  const names = LINK_ROUTES;
+  afterEach(() => auth.requireRole.mockResolvedValue(null));
+
+  it.each(names)("%s: the baseline user gets 403 and nothing is read or written", async (name) => {
+    auth.requireRole.mockImplementation(async (_r: unknown, allowed: string[]) => (rolesPassGate(["user"], allowed as never) ? null : forbiddenResponse("no")));
+    const res = await LINK_HANDLERS.get(name)!(post({ QuoteID: 7, POID: 7, InvoiceID: 7, AttachmentID: 5, BlobName: EMAIL_BLOB, JobID: 12 }), ctx);
+    expect(res.status).toBe(403);
+    expect(db.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it.each(names)("%s: facilities still passes the gate", async (name) => {
+    auth.requireRole.mockImplementation(async (_r: unknown, allowed: string[]) => (rolesPassGate(["facilities"], allowed as never) ? null : forbiddenResponse("no")));
+    const res = await LINK_HANDLERS.get(name)!(post({}), ctx);
+    expect(res.status).not.toBe(403);
   });
 });

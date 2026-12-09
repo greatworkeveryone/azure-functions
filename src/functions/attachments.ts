@@ -121,7 +121,9 @@ async function handleUploadAttachment(request: HttpRequest, context: InvocationC
     connection = await createRequestConnection(token);
     // A baseline-role member of staff (anyone can raise a job: U3) adds files only to a job they raised.
     // Every other role keeps the reach it had.
-    if (jobId !== null && (await rolesForRequest(request)).every((role) => role === AppRole.USER)) {
+    if ((await rolesForRequest(request)).every((role) => role === AppRole.USER)) {
+      // A work request is not theirs to add to (it would also be pushed to myBuildings): a job they raised is the only target.
+      if (jobId === null || workRequestId !== null) return forbiddenResponse("You can add files only to jobs you raised.");
       const own = await executeQuery(connection, "SELECT 1 AS Hit FROM dbo.Jobs WHERE JobID = @JobID AND CreatedById = @Oid", [
         { name: "JobID", type: TYPES.Int, value: jobId },
         { name: "Oid", type: TYPES.NVarChar, value: callerOid },
@@ -320,7 +322,7 @@ async function attachToParent(
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
 
-  const denied = await requireRole(request, [AppRole.USER, AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.DIRECTOR]);
+  const denied = await requireRole(request, [AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.DIRECTOR]);
   if (denied) return denied;
 
   // AttachedBy is an audit column stamped from the verified token (SEC-23, J9);
@@ -395,7 +397,7 @@ async function detachFromParent(
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
 
-  const denied = await requireRole(request, [AppRole.USER, AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.DIRECTOR]);
+  const denied = await requireRole(request, [AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.DIRECTOR]);
   if (denied) return denied;
 
   let connection;
@@ -684,7 +686,7 @@ async function handleClaimEmailAttachment(
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
 
-  const denied = await requireRole(request, [AppRole.USER, AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.DIRECTOR]);
+  const denied = await requireRole(request, [AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.DIRECTOR]);
   if (denied) return denied;
 
   const identity = await verifiedIdentityFromRequest(request);
