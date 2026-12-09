@@ -65,3 +65,19 @@ BEGIN
   );
 END
 GO
+
+-- The in-app notice to whoever sent an item that the cover timer moved to a cover (notes/m2: never a silent redirect).
+-- Attention, the one person told, no moving up. Once per move: its subject is the cover ledger row. Seeded with
+-- MERGE ... WHEN NOT MATCHED only, so an admin's edit survives.
+;WITH Seed (PolicyKey, Kind, Urgent, Clock, AutoReescalate, Ladder, Active) AS (
+  SELECT * FROM (VALUES
+    (N'cover.sender_told', N'attention', 0, N'business', N'no', N'[{"userTarget":true}]', 1)
+  ) AS v (PolicyKey, Kind, Urgent, Clock, AutoReescalate, Ladder, Active)
+)
+MERGE dbo.EscalationPolicies AS target
+USING Seed AS source
+  ON target.PolicyKey = source.PolicyKey
+WHEN NOT MATCHED BY TARGET THEN
+  INSERT (PolicyKey, Kind, Urgent, Clock, AutoReescalate, Ladder, Active, UpdatedBy)
+  VALUES (source.PolicyKey, source.Kind, source.Urgent, source.Clock, source.AutoReescalate, source.Ladder, source.Active, N'migration:218_cover_still_out_notices');
+GO

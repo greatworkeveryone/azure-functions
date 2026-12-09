@@ -10,7 +10,7 @@ import {
   txOk,
 } from "../assetRegisterSupport";
 import { eligibleManager, LEAVE_READ_ROLES, leaveApprovers, validRevision } from "../leavePolicy";
-import { coverForSend } from "../absenceCover/sendCover";
+import { coverForSend, recordedCoverIds } from "../absenceCover/sendCover";
 import { loadPeople, peopleAudit } from "../peopleWorkflow";
 import { APPROVAL_POLICIES, APPROVAL_SUBJECTS } from "../escalation/approvals/policies";
 import { concludeApproval } from "../escalation/approvals/raise";
@@ -62,6 +62,11 @@ export async function decideLeaveRequest(
       if (self && owner && body.action !== "withdraw" && self.id !== owner.id) {
         const approvers = leaveApprovers(owner, data.staff, data.links);
         mayDecide = approvers.some((person) => person.id === self.id);
+        // A request that was sent to a cover stays theirs to decide after the approver returns, until the approver
+        // takes it back: the redirect recorded when it was sent is honoured, not recomputed from who is away now.
+        if (!mayDecide && eligibleManager(owner, self)) {
+          mayDecide = (await recordedCoverIds(conn, APPROVAL_SUBJECTS.leave, String(body.id)).catch((): number[] => [])).includes(self.id);
+        }
         if (!mayDecide && eligibleManager(owner, self)) {
           const plan = await coverForSend(conn, approvers.map((person) => person.id), {
             eligible: (person) => eligibleManager(owner, { id: person.userId, name: person.name, oid: "", role: person.role }),

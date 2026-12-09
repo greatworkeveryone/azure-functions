@@ -30,6 +30,8 @@ jest.mock("../db", () => ({
 jest.mock("../ledger", () => ({ ...jest.requireActual("../ledger"), record: jest.fn() }));
 jest.mock("../ledger/refusals", () => ({ recordRefusal: jest.fn() }));
 jest.mock("../testRecords", () => ({ isTestJob: jest.fn() }));
+jest.mock("../absenceCover/sendCover", () => ({ ...jest.requireActual("../absenceCover/sendCover"), coverForSend: jest.fn() }));
+const coverFor = (jest.requireMock("../absenceCover/sendCover") as { coverForSend: jest.Mock }).coverForSend;
 jest.mock("../escalation/engine", () => ({ SWEEP_ACTOR: { kind: "system", name: "escalationSweepTimer" }, raiseWithin: jest.fn(), resolveWithin: jest.fn(), withdrawWithin: jest.fn() }));
 jest.mock("../escalation/policies", () => ({ getPolicy: jest.fn() }));
 jest.mock("../escalation/store", () => ({ ...jest.requireActual("../escalation/store"), findLiveEscalation: jest.fn(), listActiveUsers: jest.fn() }));
@@ -162,6 +164,7 @@ let world: World;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  coverFor.mockResolvedValue({ redirects: [], userIds: [] });
   world = {
     answered: null,
     decisionIdNext: 4,
@@ -502,6 +505,41 @@ describe("the next step's owner", () => {
 });
 
 // ── The other outcomes ───────────────────────────────────────────────────────
+
+describe("the next step handed to somebody who is away (notes/m2)", () => {
+  const redirect = { coverLine: "Covering for Fay, away until 30/10.", fromName: "Fay", fromUserId: FAY.userId, notBackYet: false, source: "team_manager", toName: "Gus", toUserId: GUS.userId, until: "2026-10-30" };
+
+  it("hands the step and the job to their cover now, writes both names in the job's history, and tells the answerer", async () => {
+    coverFor.mockResolvedValue({ redirects: [redirect], userIds: [GUS.userId] });
+    const outcome = await respondDecision(conn, as(CAM), input({ nextStepOwner: { userId: FAY.userId } }));
+
+    expect(coverFor.mock.calls[0][1]).toEqual([FAY.userId]);
+    expect(coverFor.mock.calls[0][2]).toMatchObject({ capability: "respondToDecision", senderUserId: CAM.userId, type: "decision_request" });
+    expect(dec.insertDecision.mock.calls[0][1]).toMatchObject({ nextStepOwnerUserId: GUS.userId });
+    expect(raise.mock.calls[0][1]).toMatchObject({ ladderRaiser: { role: "accounts", userId: GUS.userId }, userTargets: [GUS.userId] });
+    expect(dec.reassignJob).toHaveBeenCalledWith(conn, 12, { name: "Gus", userId: GUS.userId });
+    expect(dec.insertJobEvent.mock.calls.map((call) => call[1].text)).toContain("The next step goes to Gus instead of Fay. Covering for Fay, away until 30/10.");
+    expect(outcome.redirects).toEqual([redirect]);
+  });
+
+  it("keeps the step with the named person, and says nothing extra, when they are in", async () => {
+    const outcome = await respondDecision(conn, as(CAM), input({ nextStepOwner: { userId: FAY.userId } }));
+    expect(raise.mock.calls[0][1]).toMatchObject({ userTargets: [FAY.userId] });
+    expect(outcome.redirects).toEqual([]);
+  });
+
+  it("keeps it with them, and tells the answerer, when nobody can cover", async () => {
+    coverFor.mockResolvedValue({ redirects: [{ ...redirect, source: null, toName: null, toUserId: null }], userIds: [FAY.userId] });
+    const outcome = await respondDecision(conn, as(CAM), input({ nextStepOwner: { userId: FAY.userId } }));
+    expect(raise.mock.calls[0][1]).toMatchObject({ userTargets: [FAY.userId] });
+    expect(outcome.redirects[0].toName).toBeNull();
+  });
+
+  it("does not look at who is away for a step handed to a whole role", async () => {
+    await respondDecision(conn, as(CAM), input({ nextStepOwner: { role: "accounts" } }));
+    expect(coverFor).not.toHaveBeenCalled();
+  });
+});
 
 describe("denying", () => {
   it("is the same shape: a code of deny, a step, an owner", async () => {

@@ -305,6 +305,20 @@ describe("an approver who is away, back tomorrow", () => {
     expect((await decideLeaveRequest(req(), context)).status).toBe(403);
   });
 
+  it("keeps the cover's right to decide after the approver is back, from the redirect recorded when it was sent", async () => {
+    // Nobody is away now: recomputing would say no. The row written at send time says Other manager was the cover.
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [], userIds: [2] });
+    query.mockImplementation(async (_c, sql) =>
+      sql.includes("FROM dbo.Escalations") ? [{ Context: JSON.stringify({ coverRedirects: [{ fromName: "Manager", toUserId: 3 }] }) }] : [{ RequestId: 9, UserId: 1, Status: "pending", Revision: 1 }],
+    );
+    actor = "other";
+    expect((await decideLeaveRequest(req(), context)).status).toBe(200);
+    // Somebody who was not recorded as the cover still cannot.
+    actor = "cfo";
+    roles = [AppRole.CFO];
+    expect((await decideLeaveRequest(req(), context)).status).toBe(403);
+  });
+
   it("refuses a cover who is not someone the leave rules accept, before asking who covers", async () => {
     jest.mocked(coverForSend).mockResolvedValue({ redirects: [redirect], userIds: [1] });
     actor = "staff";

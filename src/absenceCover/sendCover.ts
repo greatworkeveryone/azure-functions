@@ -12,7 +12,8 @@
 // Pure planning (`planSendCover`) is separate from the read (`loadSendCover`) so it is tested without SQL. The
 // read never blocks a send: when it fails the send goes ahead unredirected and the failure is reported.
 
-import type { Connection } from "tedious";
+import { TYPES, type Connection } from "tedious";
+import { executeQuery } from "../db";
 import type { Capability } from "../action-roles";
 import type { DirectoryUser } from "../escalation/types";
 import { Sentry } from "../sentry";
@@ -193,4 +194,28 @@ export function noticesFromContext(context: Record<string, unknown> | null | und
     if (!item || typeof item.fromName !== "string" || typeof item.until !== "string") return [];
     return [senderText({ coverLine: "", fromName: item.fromName, fromUserId: Number(item.fromUserId), notBackYet: item.notBackYet === true, source: item.source ?? null, toName: typeof item.toName === "string" ? item.toName : null, toUserId: typeof item.toUserId === "number" ? item.toUserId : null, until: item.until })];
   });
+}
+
+/**
+ * The people a thing was sent to as a cover, as recorded on its escalation rows when it was sent (any status). They keep
+ * the right to act on it after the away person returns, until the returned person takes it back (notes/m2, rule 5).
+ */
+export async function recordedCoverIds(connection: Connection, subjectType: string, subjectId: string): Promise<number[]> {
+  const rows = await executeQuery(connection, "SELECT Context FROM dbo.Escalations WHERE SubjectType = @SubjectType AND SubjectId = @SubjectId", [
+    { name: "SubjectType", type: TYPES.NVarChar, value: subjectType },
+    { name: "SubjectId", type: TYPES.NVarChar, value: subjectId },
+  ]);
+  const ids = new Set<number>();
+  for (const row of rows) {
+    let context: unknown = null;
+    try {
+      context = typeof row.Context === "string" ? JSON.parse(row.Context) : null;
+    } catch {
+      continue;
+    }
+    for (const redirect of Array.isArray((context as { coverRedirects?: unknown } | null)?.coverRedirects) ? ((context as { coverRedirects: { toUserId?: unknown }[] }).coverRedirects) : []) {
+      if (typeof redirect?.toUserId === "number") ids.add(redirect.toUserId);
+    }
+  }
+  return [...ids];
 }
