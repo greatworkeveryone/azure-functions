@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 
 // The three MYOB controls endpoints: read (cfo, admin, director), change and
-// pause (the myobController capability: role cfo only, never admin).
+// pause (the CFO, directors and admins may pause; only the CFO may resume).
 
 jest.mock("@azure/functions", () => {
   const actual = jest.requireActual("@azure/functions");
@@ -115,9 +115,30 @@ describe("pauseMyob", () => {
     expect(db.commitTransaction).toHaveBeenCalled();
   });
 
-  it("403s admin", async () => {
-    auth.rolesForRequest.mockResolvedValue(["admin"]);
+  it.each(["director", "admin"])("lets a %s pause", async (role) => {
+    auth.rolesForRequest.mockResolvedValue([role]);
+    expect((await pauseMyob(post({ note: "Stop", paused: true }), ctx)).status).toBe(200);
+    expect(admin.setPaused).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["director", "admin"])("403s a %s resuming, with a plain sentence, and writes nothing", async (role) => {
+    auth.rolesForRequest.mockResolvedValue([role]);
+    const res = await pauseMyob(post({ note: "Back on", paused: false }), ctx);
+    expect(res.status).toBe(403);
+    expect(JSON.stringify(res.jsonBody)).toContain("Only the CFO can resume MYOB");
+    expect(admin.setPaused).not.toHaveBeenCalled();
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+  });
+
+  it("lets the CFO resume", async () => {
+    expect((await pauseMyob(post({ note: "Back on", paused: false }), ctx)).status).toBe(200);
+    expect(admin.setPaused).toHaveBeenCalledWith(expect.anything(), expect.anything(), { companyFileId: null, note: "Back on", paused: false });
+  });
+
+  it("403s everyone else pausing or resuming", async () => {
+    auth.rolesForRequest.mockResolvedValue(["accounts_manager"]);
     expect((await pauseMyob(post({ note: "Stop", paused: true }), ctx)).status).toBe(403);
+    expect((await pauseMyob(post({ note: "Stop", paused: false }), ctx)).status).toBe(403);
     expect(admin.setPaused).not.toHaveBeenCalled();
   });
 

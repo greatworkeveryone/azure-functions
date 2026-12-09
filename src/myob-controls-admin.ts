@@ -31,6 +31,15 @@ export function isMyobController(roles: readonly string[]): boolean {
   return roles.includes(MYOB_CONTROLLER_ROLE);
 }
 
+// Pausing is the emergency stop, so the CFO, directors and admins may all pull
+// it; only the CFO may resume (the myobController capability). Mirrored in the
+// frontend by the pauseMyob and myobController capabilities (action-roles.json).
+export const MYOB_PAUSER_ROLES = ["cfo", "director", "admin"] as const;
+
+export function canPauseMyob(roles: readonly string[]): boolean {
+  return MYOB_PAUSER_ROLES.some((role) => roles.includes(role));
+}
+
 export class MyobControlsError extends Error {
   readonly status: 400 | 404 | 409;
   constructor(status: 400 | 404 | 409, message: string) {
