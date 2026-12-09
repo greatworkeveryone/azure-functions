@@ -468,8 +468,19 @@ describe("previewEscalationTarget", () => {
   beforeEach(() => {
     eng.previewTarget.mockResolvedValue({
       policy: { active: true, autoReescalate: "yes", clock: "business", kind: "attention", ladder: [], policyKey: "job.manual", updatedAt: null, updatedBy: null, urgent: false },
+      redirects: [],
       target,
     });
+  });
+
+  it("tells the raiser before sending when the person it would go to is away", async () => {
+    eng.previewTarget.mockResolvedValue({
+      policy: { active: true, autoReescalate: "yes", clock: "business", kind: "attention", ladder: [], policyKey: "job.manual", updatedAt: null, updatedBy: null, urgent: false },
+      redirects: [{ coverLine: "Covering for Adam, away until 13/10.", fromName: "Adam", fromUserId: 1, notBackYet: false, source: "team_manager", toName: "Bea", toUserId: 2, until: "2026-10-13" }],
+      target,
+    });
+    const res = await preview({ subjectId: "12", subjectType: "job" });
+    expect((res.jsonBody as { coverNotices: string[] }).coverNotices).toEqual(["Adam is away until 13/10/2026. This goes to Bea instead."]);
   });
 
   it("says where it would go, as the dialog shows it", async () => {
@@ -477,6 +488,7 @@ describe("previewEscalationTarget", () => {
 
     expect(res.status).toBe(200);
     expect(res.jsonBody).toEqual({
+      coverNotices: [],
       goesTo: "Facilities manager (Adam)",
       label: "Goes to: Facilities manager (Adam)",
       level: 1,

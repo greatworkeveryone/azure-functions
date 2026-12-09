@@ -10,6 +10,7 @@
 //   targetUserId,                     // set when targetUserId was passed and valid
 //   noIndependentTarget,              // true: nobody independent of the caller; goes to the directors
 //   goesTo,                           // "Facilities manager (Adam)"
+//   coverNotices                      // ["Adam is away until 13/10/2026. This goes to Bea instead."], empty when nobody is away
 //   label                             // "Goes to: Facilities manager (Adam)", as the dialog shows it
 // }
 // 404 when the subject doesn't exist or the caller can't see it; 422 when
@@ -23,6 +24,7 @@ import { extractToken, requireRole, unauthorizedResponse } from "../auth";
 import "../escalation/adapters";
 import { requireAdapter } from "../escalation/adapters/registry";
 import { previewTarget } from "../escalation/engine";
+import { senderNotices } from "../absenceCover/sendCover";
 import { EscalationError } from "../escalation/errors";
 import { describeTarget } from "../escalation/ladder";
 import { manualPolicyKey } from "../escalation/manual";
@@ -56,10 +58,12 @@ export async function previewEscalationTarget(request: HttpRequest, context: Inv
       throw new EscalationError("subject_not_found", "That can't be found, or you can't escalate it");
     }
 
-    const { policy, target } = await previewTarget(connection, { actor: caller.actor, policyKey, preferredUserId });
+    const { policy, redirects, target } = await previewTarget(connection, { actor: caller.actor, policyKey, preferredUserId });
     return {
       status: 200,
       jsonBody: {
+        // Rule 2 (notes/m2): somebody this would go to is away, so it goes to their cover; said before anything is sent.
+        coverNotices: senderNotices(redirects ?? []),
         goesTo: describeTarget(target),
         label: `Goes to: ${describeTarget(target)}`,
         level: target.level,
