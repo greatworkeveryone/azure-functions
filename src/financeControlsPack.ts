@@ -46,3 +46,22 @@ export async function financeControlsSnapshot(connection: Connection) {
     moneyNetworksConfigured: Boolean(process.env.MONEY_ALLOWED_CIDRS?.trim()) };
   return { snapshot, controlsHash: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex") };
 }
+
+export interface ControlRule { enforcement: string; evidence: string; proof: string; rule: string }
+
+/**
+ * The control matrix as it stood at a sign-off, read back from the SnapshotJson
+ * stored with it (no migration: the sign-off already keeps the whole snapshot).
+ * Null when there is no sign-off, or the stored text has no readable matrix.
+ */
+export function matrixFromSnapshotJson(json: unknown): ControlRule[] | null {
+  if (typeof json !== "string") return null;
+  try {
+    const matrix = (JSON.parse(json) as { matrix?: unknown } | null)?.matrix;
+    if (!Array.isArray(matrix)) return null;
+    const rules = matrix.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null && typeof (item as { rule?: unknown }).rule === "string");
+    return rules.map((item) => ({ enforcement: String(item.enforcement ?? ""), evidence: String(item.evidence ?? ""), proof: String(item.proof ?? ""), rule: String(item.rule) }));
+  } catch {
+    return null;
+  }
+}
