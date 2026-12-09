@@ -6,6 +6,7 @@
 import type { HttpRequest, InvocationContext } from "@azure/functions";
 import { ACTION_ROLES, exportActionRoles } from "../action-roles";
 import { AppRole } from "../auth";
+import { resetAttemptsForTest } from "../workRequestCreateAttempts";
 
 jest.mock("@azure/functions", () => {
   const actual = jest.requireActual("@azure/functions");
@@ -48,6 +49,7 @@ const asRole = (role: AppRole | string) => {
 };
 
 beforeEach(() => {
+  resetAttemptsForTest();
   jest.clearAllMocks();
   roles = [AppRole.FACILITIES_APPROVAL];
   token = "token";
@@ -163,5 +165,45 @@ describe("when something goes wrong", () => {
 
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(myBuildings.createWorkRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("a retry never creates a second request (P3-05)", () => {
+  it("a retry after the read-back failed reuses the request that was made", async () => {
+    myBuildings.fetchWorkRequestById.mockResolvedValueOnce(null);
+    expect((await createWorkRequest(post(), ctx)).status).toBe(500);
+    const retry = await createWorkRequest(post(), ctx);
+    expect(retry.status).toBe(200);
+    expect(myBuildings.createWorkRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("a double click while the first is in flight sends nothing", async () => {
+    let release!: (v: unknown) => void;
+    myBuildings.createWorkRequest.mockReturnValue(new Promise((r) => { release = r; }));
+    const first = createWorkRequest(post(), ctx);
+    await new Promise((r) => setImmediate(r));
+    expect((await createWorkRequest(post(), ctx)).status).toBe(409);
+    release({ Result: { WorkRequestID: 77 } });
+    expect((await first).status).toBe(200);
+    expect(myBuildings.createWorkRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds a retry after an unanswered call, but allows one after myBuildings refused it", async () => {
+    myBuildings.createWorkRequest.mockRejectedValueOnce(new Error("fetch failed"));
+    expect((await createWorkRequest(post(), ctx)).status).toBe(500);
+    expect((await createWorkRequest(post(), ctx)).status).toBe(409);
+    expect(myBuildings.createWorkRequest).toHaveBeenCalledTimes(1);
+
+    myBuildings.createWorkRequest.mockRejectedValueOnce(new Error("myBuildings API error 400: bad"));
+    const other = { ...payload, Details: "A different fault" };
+    expect((await createWorkRequest(post(other), ctx)).status).toBe(500);
+    expect((await createWorkRequest(post(other), ctx)).status).toBe(200);
+    expect(myBuildings.createWorkRequest).toHaveBeenCalledTimes(3);
+  });
+
+  it("a different payload is a different request", async () => {
+    await createWorkRequest(post(), ctx);
+    await createWorkRequest(post({ ...payload, Details: "Another fault" }), ctx);
+    expect(myBuildings.createWorkRequest).toHaveBeenCalledTimes(2);
   });
 });
