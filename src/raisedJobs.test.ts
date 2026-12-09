@@ -73,7 +73,7 @@ describe("the baseline role that raises jobs", () => {
   const baseline = ["user"];
   it("can raise and read its own jobs", () => {
     expect(rolesPassGate(baseline, ACTION_ROLES.raiseJob.gate)).toBe(true);
-    expect(ACTION_ROLES.raiseJob.routes).toEqual(["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports"]);
+    expect(ACTION_ROLES.raiseJob.routes).toEqual(["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports", "replyToJobQuestion"]);
   });
 
   it("still cannot read, edit or archive any job, or touch a quote, purchase order, invoice or payment", () => {

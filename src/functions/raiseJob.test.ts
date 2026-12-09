@@ -94,6 +94,40 @@ describe("raiseJob", () => {
     expect(db.commitTransaction).not.toHaveBeenCalled();
   });
 
+  describe("the daily cap", () => {
+    const withCount = (Raised: number) =>
+      routeQueries(db.executeQuery, [
+        { match: /COUNT\(\*\) AS Raised/, rows: [{ Raised }] },
+        { match: /FROM dbo\.Buildings WHERE BuildingID/, rows: [{ BuildingID: 3 }] },
+        { match: /FROM dbo\.AppUsers u/, rows: [fran] },
+        { match: INSERT_JOB, rows: [{ JobID: 44 }] },
+      ]);
+
+    it("counts the caller's own raised jobs in the last 24 hours by the verified oid, with a bound parameter", async () => {
+      withCount(3);
+      expect((await send({ Oid: "forged", buildingId: 3, title: "x" })).status).toBe(200);
+      const call = callsMatching(db.executeQuery, /COUNT\(\*\) AS Raised/)[0];
+      expect(call[1]).toMatch(/c\.CreatedById = @Oid/);
+      expect(call[1]).toMatch(/DATEADD\(HOUR, -24, SYSUTCDATETIME\(\)\)/);
+      expect(paramsOf(call)).toEqual({ Oid: "oid-una" });
+    });
+
+    it("lets the 30th job through and refuses the 31st with a 429 and a plain sentence, writing nothing", async () => {
+      withCount(29);
+      expect((await send({ buildingId: 3, title: "x" })).status).toBe(200);
+      jest.clearAllMocks();
+      auth.requireRole.mockResolvedValue(null);
+      auth.verifiedIdentityFromRequest.mockResolvedValue({ email: "una@example.com", name: "Una User", oid: "oid-una" });
+      db.createRequestConnection.mockResolvedValue({ id: "connection" });
+      withCount(30);
+      const res = await send({ buildingId: 3, title: "x" });
+      expect(res.status).toBe(429);
+      expect(res.jsonBody.error).toBe("You've raised a lot of jobs today. If something is urgent, call facilities.");
+      expect(callsMatching(db.executeQuery, INSERT_JOB)).toHaveLength(0);
+      expect(db.beginTransaction).not.toHaveBeenCalled();
+    });
+  });
+
   it("is refused for a caller the gate refuses", async () => {
     auth.requireRole.mockResolvedValue({ status: 403, jsonBody: { error: "no" } });
     expect((await send({ buildingId: 3, title: "x" })).status).toBe(403);
@@ -137,5 +171,27 @@ describe("what the raiser reads back", () => {
     const { jsonBody } = (await getMyJob(get({ jobId: "41" }), ctx)) as { jsonBody: any };
     expect(jsonBody.job.timeline.map((s: { label: string }) => s.label)).toEqual(["Raised", "Acknowledged", "Work started"]);
     expect(jsonBody.job.photos.map((p: { name: string }) => p.name)).toEqual(["lobby.jpg"]);
+  });
+});
+
+describe("questions and replies on the raiser's own job", () => {
+  const row = { AcknowledgedAt: null, AssignedTo: "Fran Officer", BuildingID: 3, BuildingName: "Alpha House", CreatedAt: new Date("2026-12-01T01:00:00Z"), CreatedBy: "Una User", Description: "Water", JobID: 41, NeedsInfo: 1, Priority: "Normal", Status: "New", Title: "Leak" };
+
+  it("shows More information needed, and only the two note types, never an internal note", async () => {
+    routeQueries(db.executeQuery, [
+      { match: /FROM dbo\.Jobs j/, rows: [row] },
+      {
+        match: /EventType IN \(N'info_requested', N'raiser_reply'\)/,
+        rows: [{ CreatedAt: new Date("2026-12-02T01:00:00Z"), CreatedBy: "Fran Officer", EventType: "info_requested", JobEventID: 7, Text: "Which floor?" }, { CreatedAt: new Date("2026-12-02T02:00:00Z"), CreatedBy: "Una User", EventType: "raiser_reply", JobEventID: 8, Text: "Level 2" }, { CreatedAt: new Date("2026-12-02T03:00:00Z"), CreatedBy: "Fran Officer", EventType: "comment", JobEventID: 9, Text: "Internal: Acme quoted $900" }],
+      },
+      { match: /FROM dbo\.JobEvents/, rows: [] },
+    ]);
+    const { jsonBody } = (await getMyJob(get({ jobId: "41" }), ctx)) as { jsonBody: any };
+    expect(jsonBody.job.stage).toBe("more_info");
+    expect(jsonBody.job.stageLabel).toBe("More information needed");
+    expect(jsonBody.job.notes.map((n: { from: string; text: string }) => [n.from, n.text])).toEqual([["facilities", "Which floor?"], ["you", "Level 2"]]);
+    expect(JSON.stringify(jsonBody)).not.toMatch(/Internal|\$900/);
+    const sql = callsMatching(db.executeQuery, /EventType IN \(N'info_requested'/)[0][1];
+    expect(sql).not.toMatch(/N'comment'/);
   });
 });

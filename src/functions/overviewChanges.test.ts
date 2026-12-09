@@ -124,12 +124,13 @@ describe("readChanges", () => {
     db.executeQuery.mockResolvedValueOnce(visit(new Date(NOW.getTime() - DAY))).mockResolvedValueOnce([
       eventRow(1, { EventType: "acknowledged", NewStatus: null, Text: "Acknowledged by Sam: quote for $9,000 pending" }),
       eventRow(2, { EventType: "status_change", NewStatus: "Done", Text: "Closed, invoice 77 paid", InvoiceID: 77, QuoteID: 3, NewAssignee: "Contractor Co" }),
+      eventRow(3, { EventType: "info_requested", NewStatus: null, Text: "Which floor? Acme quoted $900" }),
     ]);
     const res = await readChanges({} as never, "oid-una", { ...opts, mayReadJobs: false, raiserOnly: true });
     const [, sql] = db.executeQuery.mock.calls[1];
-    expect(sql).toMatch(/j\.CreatedById = @Oid AND \(e\.EventType = N'acknowledged' OR e\.NewStatus = N'Done'\)/);
+    expect(sql).toMatch(/j\.CreatedById = @Oid AND \(e\.EventType IN \(N'acknowledged', N'info_requested'\) OR e\.NewStatus = N'Done'\)/);
     expect(sql).not.toMatch(/AssignedToUserID = @UserID/);
-    expect(res?.changes.map((c) => c.event.Text)).toEqual(["Acknowledged by facilities", "Marked done"]);
+    expect(res?.changes.map((c) => c.event.Text)).toEqual(["Acknowledged by facilities", "Marked done", "Facilities need more information"]);
     expect(res?.changes[1].event).toMatchObject({ InvoiceID: null, NewAssignee: null, QuoteID: null });
   });
 

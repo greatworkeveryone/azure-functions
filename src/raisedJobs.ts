@@ -14,6 +14,12 @@ import { executeQuery } from "./db";
 import { AppRole } from "./auth";
 
 export const RAISED_BY_STAFF_EVENT = "raised_by_staff";
+/** Facilities' question to the person who raised the job; the only note the raiser reads. */
+export const INFO_REQUESTED_EVENT = "info_requested";
+/** The raiser's answer, written as them. Neither type is in CLIENT_EVENT_TYPES: only their own routes write them. */
+export const RAISER_REPLY_EVENT = "raiser_reply";
+export const QUESTION_MAX = 1000;
+export const REPLY_MAX = 2000;
 
 /** Roles whose own job creation is left exactly as it was: facilities, and admin (IT oversight). */
 const FACILITIES_SIDE: readonly string[] = [AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ADMIN];
@@ -89,19 +95,21 @@ export async function insertRaisedEvent(connection: Connection, input: { assigne
 
 // ── What the person who raised a job may see ────────────────────────────────
 
-export type RaiserStage = "acknowledged" | "done" | "on_hold" | "in_progress" | "waiting";
+export type RaiserStage = "acknowledged" | "done" | "more_info" | "on_hold" | "in_progress" | "waiting";
 
 export const RAISER_STAGE_LABEL: Readonly<Record<RaiserStage, string>> = {
   acknowledged: "Acknowledged",
   done: "Done",
+  more_info: "More information needed",
   in_progress: "In progress",
   on_hold: "On hold",
   waiting: "Waiting for facilities to acknowledge",
 };
 
 /** Progress in the raiser's words. Money steps (quote, approval, purchase order) all read as "In progress". */
-export function raiserStage(job: { acknowledgedAt: unknown; status: unknown }): RaiserStage {
+export function raiserStage(job: { acknowledgedAt: unknown; needsInfo?: unknown; status: unknown }): RaiserStage {
   if (job.status === "Done") return "done";
+  if (job.needsInfo) return "more_info";
   if (job.status === "Tenant") return "on_hold";
   if (job.status === "Quote" || job.status === "Awaiting Approval" || job.status === "Work") return "in_progress";
   return job.acknowledgedAt ? "acknowledged" : "waiting";
@@ -140,4 +148,26 @@ export function raiserTimeline(created: { at: unknown; by: unknown }, events: Re
     }
   }
   return steps;
+}
+
+/** SQL fragment over a Jobs row aliased `j`: a question to the raiser is newer than their last reply. */
+export const NEEDS_INFO_SQL = `CASE WHEN EXISTS (SELECT 1 FROM dbo.JobEvents q WHERE q.JobID = j.JobID AND q.EventType = N'info_requested'
+    AND q.JobEventID > ISNULL((SELECT MAX(r.JobEventID) FROM dbo.JobEvents r WHERE r.JobID = j.JobID AND r.EventType = N'raiser_reply'), 0)) THEN 1 ELSE 0 END`;
+
+export interface RaiserNote {
+  at: string;
+  by: string | null;
+  from: "facilities" | "you";
+  id: number;
+  text: string;
+}
+
+/** The questions and replies, oldest first. Only the two note types are ever selected, so no other note can reach here. */
+export function raiserNotes(events: ReadonlyArray<Record<string, unknown>>): RaiserNote[] {
+  return events.flatMap((event) => {
+    const at = iso(event.CreatedAt);
+    const type = event.EventType;
+    if (!at || (type !== INFO_REQUESTED_EVENT && type !== RAISER_REPLY_EVENT)) return [];
+    return [{ at, by: (event.CreatedBy as string | null) ?? null, from: type === RAISER_REPLY_EVENT ? "you" : "facilities", id: Number(event.JobEventID), text: String(event.Text ?? "") }];
+  });
 }
