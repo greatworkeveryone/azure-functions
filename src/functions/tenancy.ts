@@ -1974,7 +1974,7 @@ async function upsertOccupancy(
         if (verdict === "stale") {
           const current = await executeQuery(
             connection,
-            `SELECT ${OCCUPANCY_COLUMNS} FROM dbo.TenantOccupancies WHERE OccupancyId = @Id`,
+            `SELECT ${OCCUPANCY_COLUMNS} FROM dbo.TenantOccupancies WHERE OccupancyId = @Id AND ArchivedAt IS NULL`,
             [{ name: "Id", type: TYPES.NVarChar, value: existingRow.OccupancyId as string }],
           );
           await rollbackQuietly(connection);
