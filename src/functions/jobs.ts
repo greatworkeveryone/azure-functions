@@ -64,6 +64,8 @@ import { ADMIN_KIND, JOB_KINDS } from "../jobKinds";
 import { JOB_PRIORITIES } from "../jobPriorities";
 import { showTestParam, testFlagForCreate } from "../test-data";
 import { errorMessage } from "../errorMessage";
+import { handEnteredJobsLastDay } from "../jobEntryCount";
+import { JOB_ENTRY_DAILY_LIMIT, JOB_ENTRY_LIMIT_CODE, JOB_ENTRY_LIMIT_MESSAGE } from "../jobEntryLimits";
 import { insertRaisedEvent, isFacilitiesSide, resolveFacilitiesOwner } from "../raisedJobs";
 import { JOB_STALE_CODE, JOB_STALE_MESSAGE, jobVersionVerdict } from "../jobVersion";
 
@@ -80,6 +82,10 @@ const JOB_COLUMNS = `
   StalledAt,
   Status, IsStalled, StalledReason, IsInternal, CreationMethod, SourceEmailID,
   SourceInspectionId, SourceInspectionRoomId, SourceInspectionPointId,
+  -- The source inspection's reason and label (migration 214), read through the existing source link: a job
+  -- raised after an event says so without a column of its own.
+  (SELECT si.Reason FROM dbo.Inspections si WHERE si.Id = Jobs.SourceInspectionId) AS SourceInspectionReason,
+  (SELECT si.EventLabel FROM dbo.Inspections si WHERE si.Id = Jobs.SourceInspectionId) AS SourceInspectionEventLabel,
   AwaitingRole,
   PreBlockStatus, PreBlockAwaitingRole,
   AcknowledgedAt, AcknowledgedBy, EscalatedAt, StatusSince,
@@ -648,6 +654,11 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
         };
       }
       fields.AwaitingRole = "facilities";
+      // A job from an inspection is raised from the inspection (raiseJobsFromInspection), never typed in here:
+      // claiming that source on a hand-made job would put it outside the daily hand-entry count.
+      if (fields.CreationMethod === "inspection" || fields.SourceInspectionId != null || fields.SourceInspectionRoomId != null || fields.SourceInspectionPointId != null) {
+        return { status: 400, jsonBody: { error: "A job from an inspection is raised from that inspection." } };
+      }
       // An Admin / Accounts job is stored in-house whatever the payload says: the
       // kind decides that, not a person, so the manager gate below leaves it alone
       // and the internal close path (jobTransitionGuard) is open to it.
@@ -759,6 +770,15 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
       // D9: admins and directors may create a test job; an admin's "[TEST]" title does too.
       const testFlag = await testFlagForCreate(request, (body as Record<string, unknown>).IsTest, fields.Title as string | null | undefined);
       if ("error" in testFlag) return testFlag.error;
+      // Daily limit on hand entry (jobEntryLimits.ts): a person's 41st job in 24 hours is refused here, with the
+      // way round it. Edits never come through this branch; test jobs are not counted.
+      if (!testFlag.isTest && (await handEnteredJobsLastDay(connection, identity.oid)) >= JOB_ENTRY_DAILY_LIMIT) {
+        return {
+          headers: { "Retry-After": String(60 * 60) },
+          jsonBody: { code: JOB_ENTRY_LIMIT_CODE, error: JOB_ENTRY_LIMIT_MESSAGE },
+          status: 429,
+        };
+      }
       const filteredParams = params.filter((p) => p.name !== "CreatedBy");
       filteredParams.push({ name: "CreatedBy", type: TYPES.NVarChar, value: identity.name });
       // Stamp StatusSince at creation (WP18a) so the escalation age clock has a

@@ -9,12 +9,13 @@ import { beginTransaction, closeConnection, commitTransaction, createRequestConn
 import { moneyLinksOfJob } from "../money-record-files";
 import { checkRateLimit } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
+import { RAISE_DAILY_CAP } from "../jobEntryLimits";
 import { insertRaisedEvent, NEEDS_INFO_SQL, RAISER_STAGE_LABEL, raiserNotes, raiserStage, raiserTimeline, resolveFacilitiesOwner } from "../raisedJobs";
 import { showTestParam } from "../test-data";
 
 const RAISE_RATE_LIMIT = { limit: 20, windowMs: 60 * 60_000 };
 /** The durable cap (STAGING-NOTES U3 follow-up): jobs one person raised with the short form in the last 24 hours. */
-export const RAISE_DAILY_CAP = 30;
+export { RAISE_DAILY_CAP };
 const DAILY_CAP_MESSAGE = "You've raised a lot of jobs today. If something is urgent, call facilities.";
 const RAISED_LAST_DAY_SQL = `SELECT COUNT(*) AS Raised FROM dbo.Jobs c
  WHERE c.CreatedById = @Oid AND c.CreatedAt >= DATEADD(HOUR, -24, SYSUTCDATETIME())

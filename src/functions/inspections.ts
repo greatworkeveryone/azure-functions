@@ -58,6 +58,7 @@ import {
   parseRaiseGroups,
   type RaiseGroup,
 } from "../inspectionRaiseGroups";
+import { parseInspectionReason, type InspectionReason } from "../inspectionReason";
 
 const INSPECTION_WRITE_LIMIT: RateLimitOpts = { limit: 60, windowMs: 60_000 };
 // Packet PDFs download every photo; keep one caller from saturating the worker.
@@ -200,6 +201,11 @@ interface InspectionApi {
   mergedIntoId?: number;
   /** A test record (D9). Omitted when false. */
   isTest?: boolean;
+  /** What happened, for a post-event inspection (migration 214). */
+  eventLabel?: string;
+  majorEventId?: number;
+  /** "routine" unless the inspection was started after an event. */
+  reason: InspectionReason;
   revision: number;
   status: "complete" | "draft" | "merged";
   title?: string;
@@ -222,6 +228,13 @@ export const MAX_LEVEL_NAME_LENGTH = 100;
 
 // Builds a fully nested Inspection from a single ID using 5 batched queries.
 // Stays cheap because each query is a single index lookup keyed on InspectionId.
+const reasonOf = (row: Record<string, unknown>): InspectionReason => (row.Reason === "post_event" ? "post_event" : "routine");
+
+function withReasonDetail(out: InspectionApi, row: Record<string, unknown>): void {
+  if (row.EventLabel) out.eventLabel = row.EventLabel as string;
+  if (row.MajorEventId) out.majorEventId = row.MajorEventId as number;
+}
+
 async function loadInspection(connection: any, id: number): Promise<InspectionApi | null> {
   const inspectionRows = await executeQuery(
     connection,
@@ -229,7 +242,8 @@ async function loadInspection(connection: any, id: number): Promise<InspectionAp
             i.CreatedAt, i.CreatedById, i.CreatedByName,
             i.LastModifiedAt, i.CompletedAt, i.CompletedById, i.CompletedByName,
             i.MergedIntoId, i.IsTest,
-            i.ArchivedAt, i.ArchivedById, i.ArchivedByName, i.FirstCompletedAt
+            i.ArchivedAt, i.ArchivedById, i.ArchivedByName, i.FirstCompletedAt,
+            i.Reason, i.EventLabel, i.MajorEventId
      FROM dbo.Inspections i
      JOIN dbo.Buildings b ON b.BuildingID = i.BuildingId
      WHERE i.Id = @Id`,
@@ -377,10 +391,12 @@ async function loadInspection(connection: any, id: number): Promise<InspectionAp
     id: i.Id as number,
     lastModified: toIso(i.LastModifiedAt),
     levels,
+    reason: reasonOf(i),
     revision: i.Revision as number,
     status: i.Status as "complete" | "draft" | "merged",
     title: (i.Title as string | null) ?? undefined,
   };
+  withReasonDetail(out, i);
   if (i.CompletedAt) {
     out.completedAt = toIso(i.CompletedAt);
     out.completedBy = {
@@ -462,7 +478,7 @@ export async function getInspections(
       `SELECT i.Id, i.BuildingId, b.BuildingName, i.Title, i.Status, i.Revision,
               i.CreatedAt, i.CreatedById, i.CreatedByName,
               i.LastModifiedAt, i.CompletedAt, i.CompletedById, i.CompletedByName,
-              i.MergedIntoId, i.IsTest
+              i.MergedIntoId, i.IsTest, i.Reason, i.EventLabel, i.MajorEventId
        FROM dbo.Inspections i
        JOIN dbo.Buildings b ON b.BuildingID = i.BuildingId
        WHERE (i.IsTest = 0 OR @ShowTest = 1) AND i.ArchivedAt IS NULL
@@ -559,6 +575,7 @@ export async function getInspections(
           id: iid,
           lastModified: toIso(i.LastModifiedAt),
           levels: [],
+          reason: reasonOf(i),
           revision: i.Revision as number,
           status: i.Status as "complete" | "draft" | "merged",
           title: (i.Title as string | null) ?? undefined,
@@ -579,6 +596,7 @@ export async function getInspections(
         }
         if (i.MergedIntoId) out.mergedIntoId = i.MergedIntoId as number;
         if (i.IsTest === true || i.IsTest === 1) out.isTest = true;
+        withReasonDetail(out, i);
         return out;
       });
 
@@ -622,7 +640,7 @@ export async function getInspection(
 
 // ── POST /api/createInspection ───────────────────────────────────────────────
 
-async function createInspection(
+export async function createInspection(
   request: HttpRequest,
   context: InvocationContext,
 ): Promise<HttpResponseInit> {
@@ -644,6 +662,9 @@ async function createInspection(
     if (!BuildingId) {
       return { status: 400, jsonBody: { error: "BuildingId required" } };
     }
+    // Absent Reason fields mean routine, so a client that never sends them (an older saved draft) still works.
+    const reasonFields = parseInspectionReason(body);
+    if ("error" in reasonFields) return { status: 400, jsonBody: { error: reasonFields.error } };
     // Audit identity comes from the verified token, not unverified JWT claims.
     const caller: UserRef = { id: identity.oid, name: identity.name };
 
@@ -651,12 +672,21 @@ async function createInspection(
     const testFlag = await testFlagForCreate(request, body?.IsTest, Title);
     if ("error" in testFlag) return testFlag.error;
     connection = await createRequestConnection(token);
+    if (reasonFields.majorEventId !== null) {
+      const found = await executeQuery(connection, `SELECT EventId FROM dbo.MajorEvents WHERE EventId = @EventId`, [
+        { name: "EventId", type: TYPES.Int, value: reasonFields.majorEventId },
+      ]);
+      if (found.length === 0) return { status: 400, jsonBody: { error: "That event isn't in Floorplan." } };
+    }
     const inserted = await executeQuery(
       connection,
-      `INSERT INTO dbo.Inspections (BuildingId, Title, CreatedById, CreatedByName, IsTest)
+      `INSERT INTO dbo.Inspections (BuildingId, Title, CreatedById, CreatedByName, IsTest, Reason, EventLabel, MajorEventId)
        OUTPUT INSERTED.Id
-       VALUES (@BuildingId, @Title, @CreatedById, @CreatedByName, @IsTest)`,
+       VALUES (@BuildingId, @Title, @CreatedById, @CreatedByName, @IsTest, @Reason, @EventLabel, @MajorEventId)`,
       [
+        { name: "Reason",        type: TYPES.VarChar,   value: reasonFields.reason },
+        { name: "EventLabel",    type: TYPES.NVarChar,  value: reasonFields.eventLabel },
+        { name: "MajorEventId",  type: TYPES.Int,       value: reasonFields.majorEventId },
         { name: "IsTest",        type: TYPES.Bit,       value: testFlag.isTest },
         { name: "BuildingId",    type: TYPES.Int,       value: BuildingId },
         { name: "Title",         type: TYPES.NVarChar,  value: Title ?? null },

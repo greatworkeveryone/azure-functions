@@ -282,7 +282,7 @@ export const ACTION_ROLES = {
   },
   editJobs: {
     gate: JOB_EDIT,
-    routes: ["upsertJob", "addJobEvent", "archiveJob", "unarchiveJob", "requestJobInfo"],
+    routes: ["upsertJob", "addJobEvent", "archiveJob", "unarchiveJob", "requestJobInfo", "getJobEntryCount"],
     why: "Create and edit jobs, add their history and move them on (the transition guard has the last word).",
   },
   editKeys: {
