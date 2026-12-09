@@ -105,6 +105,7 @@ describe("upsertAppUser", () => {
     db.executeQuery
       .mockResolvedValueOnce([{ DisplayName: "Admin User" }]) // caller lookup
       .mockResolvedValueOnce([])                                // dup-email check
+      .mockResolvedValueOnce([])                                // deactivated-row check
       .mockResolvedValueOnce([{ UserID: 99 }])                  // INSERT
       .mockResolvedValueOnce([]);                               // audit
 
@@ -129,6 +130,7 @@ describe("upsertAppUser", () => {
     auth.requireRole.mockResolvedValue(null);
     db.executeQuery
       .mockResolvedValueOnce([{ DisplayName: "Director User" }])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ UserID: 55 }])
       .mockResolvedValueOnce([]);
@@ -586,6 +588,7 @@ describe("upsertAppUser decision ledger (WP19b)", () => {
       db.executeQuery
         .mockResolvedValueOnce([{ UserID: 3, DisplayName: "Admin User" }])
         .mockResolvedValueOnce([]) // duplicate-email check
+        .mockResolvedValueOnce([]) // deactivated-row check
         .mockResolvedValueOnce([{ UserID: 99 }]) // INSERT
         .mockResolvedValueOnce([]); // audit
       return upsertAppUser(makeRequest({ email: "jane@co.com", role: "facilities" }), ctx);
@@ -605,6 +608,7 @@ describe("upsertAppUser decision ledger (WP19b)", () => {
     it("rolls the invite back when the ledger write fails", async () => {
       db.executeQuery
         .mockResolvedValueOnce([{ UserID: 3, DisplayName: "Admin User" }])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([{ UserID: 99 }])
         .mockResolvedValueOnce([])
@@ -626,6 +630,7 @@ describe("upsertAppUser decision ledger (WP19b)", () => {
   it("writes no ledger row for an invite without a role", async () => {
     db.executeQuery
       .mockResolvedValueOnce([{ UserID: 3, DisplayName: "Admin User" }])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ UserID: 99 }]);
 
@@ -667,6 +672,7 @@ describe("registerSelf", () => {
   it("claims a pre-invite by email when OID has no match", async () => {
     db.executeQuery
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ UserID: 5, Role: "accounts", DisplayName: null }])
       .mockResolvedValueOnce([]);
 
@@ -684,6 +690,7 @@ describe("registerSelf", () => {
   it("preserves an admin-typed DisplayName when claiming a pre-invite", async () => {
     db.executeQuery
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ UserID: 5, Role: "accounts", DisplayName: "Pre-set Name" }])
       .mockResolvedValueOnce([]);
 
@@ -699,6 +706,7 @@ describe("registerSelf", () => {
 
   it("returns 409 + emits Sentry event when more than one pre-invite matches", async () => {
     db.executeQuery
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         { UserID: 5, Role: "accounts", DisplayName: null },
@@ -719,6 +727,7 @@ describe("registerSelf", () => {
     db.executeQuery
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ UserID: 99 }]);
 
     const req = makeAuthReq({ name: "New Guy", preferred_username: "new@co.com" });
@@ -726,5 +735,38 @@ describe("registerSelf", () => {
 
     expect(res.status).toBe(200);
     expect((res.jsonBody as { role: null }).role).toBeNull();
+  });
+});
+
+describe("deactivated people (P5-1)", () => {
+  const sql = (re: RegExp) => db.executeQuery.mock.calls.filter(([, q]: [unknown, string]) => re.test(q));
+
+  it("signing in as a deactivated person is a clean no-access, never a 500 or a second row", async () => {
+    db.executeQuery
+      .mockResolvedValueOnce([])                  // no active row by oid
+      .mockResolvedValueOnce([{ UserID: 7 }]);    // an inactive row holds this oid
+    const res = await registerSelf(makeRequest(null, { authorization: "Bearer sql-token", "x-app-token": `h.${Buffer.from(JSON.stringify({ name: "Jo", preferred_username: "jo@co.com" })).toString("base64url")}.sig` }), ctx);
+    expect(res.status).toBe(403);
+    expect((res.jsonBody as { code: string }).code).toBe("no_access");
+    expect(sql(/INSERT INTO dbo\.AppUsers/)).toHaveLength(0);
+  });
+
+  it("re-inviting a deactivated email reactivates the existing row: no new row, logged", async () => {
+    auth.rolesForRequest.mockResolvedValue(["admin"]);
+    auth.requireRole.mockResolvedValue(null);
+    db.executeQuery
+      .mockResolvedValueOnce([{ UserID: 3, DisplayName: "Admin User" }])  // caller
+      .mockResolvedValueOnce([])                                           // no active duplicate
+      .mockResolvedValueOnce([{ UserID: 7, Role: "accounts" }]);           // the deactivated row
+    const res = await upsertAppUser(makeRequest({ email: "jo@co.com", role: "facilities" }), ctx);
+    expect(res.status).toBe(201);
+    expect((res.jsonBody as { userId: number }).userId).toBe(7);
+    expect(sql(/INSERT INTO dbo\.AppUsers/)).toHaveLength(0);
+    expect(sql(/DELETE/i)).toHaveLength(0);
+    const [update] = sql(/UPDATE dbo\.AppUsers\s+SET IsActive = 1/);
+    expect(update).toBeDefined();
+    const ledger = sql(/INSERT INTO dbo\.DecisionLedger/).map(([, , params]: [unknown, string, { name: string; value: unknown }[]]) => params.find((p) => p.name === "Action")?.value);
+    expect(ledger).toEqual(["user.activation_change", "user.role_change"]);
+    expect(db.commitTransaction).toHaveBeenCalledTimes(1);
   });
 });
