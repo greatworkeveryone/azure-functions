@@ -120,6 +120,19 @@ describe("readChanges", () => {
     expect(db.executeQuery).toHaveBeenCalledTimes(1);
   });
 
+  it("a caller who may not read jobs hears only that a job they raised was acknowledged or done, in fixed words, with no ids", async () => {
+    db.executeQuery.mockResolvedValueOnce(visit(new Date(NOW.getTime() - DAY))).mockResolvedValueOnce([
+      eventRow(1, { EventType: "acknowledged", NewStatus: null, Text: "Acknowledged by Sam: quote for $9,000 pending" }),
+      eventRow(2, { EventType: "status_change", NewStatus: "Done", Text: "Closed, invoice 77 paid", InvoiceID: 77, QuoteID: 3, NewAssignee: "Contractor Co" }),
+    ]);
+    const res = await readChanges({} as never, "oid-una", { ...opts, mayReadJobs: false, raiserOnly: true });
+    const [, sql] = db.executeQuery.mock.calls[1];
+    expect(sql).toMatch(/j\.CreatedById = @Oid AND \(e\.EventType = N'acknowledged' OR e\.NewStatus = N'Done'\)/);
+    expect(sql).not.toMatch(/AssignedToUserID = @UserID/);
+    expect(res?.changes.map((c) => c.event.Text)).toEqual(["Acknowledged by facilities", "Marked done"]);
+    expect(res?.changes[1].event).toMatchObject({ InvoiceID: null, NewAssignee: null, QuoteID: null });
+  });
+
   it("carries what the frontend needs to say it and link to it", async () => {
     db.executeQuery.mockResolvedValueOnce(visit(new Date(NOW.getTime() - DAY))).mockResolvedValueOnce([eventRow(1, { Text: "On site now" , EventType: "comment", NewStatus: null})]);
     const [c] = (await readChanges({} as never, "oid-fay", opts))!.changes;
@@ -192,7 +205,7 @@ describe("getChangesSinceLastLook", () => {
 
   it("a role that may not read jobs gets [] and not an error", async () => {
     auth.rolesForRequest.mockResolvedValue(["somebody-else"]);
-    db.executeQuery.mockResolvedValueOnce(visit(new Date(NOW.getTime() - DAY)));
+    db.executeQuery.mockResolvedValueOnce(visit(new Date(NOW.getTime() - DAY))).mockResolvedValueOnce([]);
     const res = await getChangesSinceLastLook(request(), ctx);
     expect(res.status).toBe(200);
     expect(res.jsonBody.changes).toEqual([]);

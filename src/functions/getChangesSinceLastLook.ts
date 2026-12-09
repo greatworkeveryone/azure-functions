@@ -11,7 +11,7 @@ import { errorMessage } from "../errorMessage";
 // ── GET /api/getChangesSinceLastLook ──────────────────────────────────────────
 // What other people did on the caller's own jobs since they last opened the
 // Overview: { since, changes }. Any signed-in user; the answer is about the caller
-// only, found by their verified token. A person who may not read jobs gets [].
+// only, found by their verified token. A person who may not read jobs hears only that a job they raised was acknowledged or finished.
 // Job visibility is getJobs' rule: the viewJobs role gate and test records only
 // when an admin has Show test data on. No amounts leave here (see store.scrubText).
 
@@ -29,7 +29,7 @@ export async function getChangesSinceLastLook(request: HttpRequest, context: Inv
     const mayReadJobs = rolesPassGate(await rolesForRequest(request), ACTION_ROLES.viewJobs.gate);
     const showTest = await showTestData(request);
     connection = await createServiceRequestConnection();
-    const result = await readChanges(connection, identity.oid, { mayReadJobs, showTest, callerName: identity.name });
+    const result = await readChanges(connection, identity.oid, { mayReadJobs, raiserOnly: true, showTest, callerName: identity.name });
     if (result === null) return { jsonBody: { error: "No active user for this sign-in" }, status: 404 };
     return { jsonBody: result, status: 200 };
   } catch (error: unknown) {

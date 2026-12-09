@@ -54,6 +54,9 @@ export function scrubText(eventType: string | null, text: string | null): string
 
 const iso = (v: unknown): string | null => (v instanceof Date ? v.toISOString() : typeof v === "string" ? v : null);
 
+const OWN_SCOPE = "(j.AssignedToUserID = @UserID OR j.CreatedById = @Oid)";
+const RAISED_SCOPE = "j.CreatedById = @Oid AND (e.EventType = N'acknowledged' OR e.NewStatus = N'Done')";
+
 type Visit = { UserID: number; LookedAt: Date | null; DisplayName: string };
 
 async function readVisit(connection: Connection, oid: string): Promise<Visit | null> {
@@ -75,7 +78,7 @@ async function readVisit(connection: Connection, oid: string): Promise<Visit | n
 export async function readChanges(
   connection: Connection,
   oid: string,
-  opts: { mayReadJobs: boolean; showTest: boolean; callerName?: string | null; now?: Date },
+  opts: { mayReadJobs: boolean; showTest: boolean; callerName?: string | null; now?: Date; raiserOnly?: boolean },
 ): Promise<ChangesResult | null> {
   const visit = await readVisit(connection, oid);
   if (!visit) return null;
@@ -85,8 +88,12 @@ export async function readChanges(
   const floor = new Date(now.getTime() - MAX_LOOKBACK_DAYS * 86_400_000);
   const stored = visit.LookedAt instanceof Date ? visit.LookedAt : new Date(visit.LookedAt as unknown as string);
   const since = stored < floor ? floor : stored;
-  if (!opts.mayReadJobs) return { since: since.toISOString(), changes: [] };
+  // Someone who cannot read jobs (the baseline role) still hears about the jobs they raised, but only
+  // that it was acknowledged or finished: fixed sentences, none of facilities' own notes.
+  const raiserView = !opts.mayReadJobs && opts.raiserOnly === true;
+  if (!opts.mayReadJobs && !raiserView) return { since: since.toISOString(), changes: [] };
 
+  const SCOPE_SQL = raiserView ? RAISED_SCOPE : OWN_SCOPE;
   const rows = await executeQuery(
     connection,
     `SELECT TOP (${MAX_CHANGES}) e.JobEventID, e.JobID, e.CreatedAt, e.CreatedBy, e.[Text], e.NewStatus,
@@ -99,7 +106,7 @@ export async function readChanges(
      WHERE e.CreatedAt > @Since
        AND j.IsArchived = 0
        AND (j.IsTest = 0 OR @ShowTest = 1)
-       AND (j.AssignedToUserID = @UserID OR j.CreatedById = @Oid)
+       AND ${SCOPE_SQL}
        AND (e.CreatedBy IS NULL OR (e.CreatedBy <> @DisplayName AND e.CreatedBy <> @CallerName))
      ORDER BY e.CreatedAt DESC, e.JobEventID DESC`,
     [
@@ -127,15 +134,15 @@ export async function readChanges(
         JobID: r.JobID as number,
         CreatedAt: at,
         CreatedBy: (r.CreatedBy as string | null) ?? null,
-        Text: scrubText(type, (r.Text as string | null) ?? null),
+        Text: raiserView ? (type === "acknowledged" ? "Acknowledged by facilities" : "Marked done") : scrubText(type, (r.Text as string | null) ?? null),
         NewStatus: (r.NewStatus as string | null) ?? null,
         ExpectedProgressDate: iso(r.ExpectedProgressDate),
         IsStalled: r.IsStalled == null ? null : Boolean(r.IsStalled),
         EventType: type,
-        PurchaseOrderID: (r.PurchaseOrderID as number | null) ?? null,
-        QuoteID: (r.QuoteID as number | null) ?? null,
-        InvoiceID: (r.InvoiceID as number | null) ?? null,
-        NewAssignee: (r.NewAssignee as string | null) ?? null,
+        PurchaseOrderID: raiserView ? null : ((r.PurchaseOrderID as number | null) ?? null),
+        QuoteID: raiserView ? null : ((r.QuoteID as number | null) ?? null),
+        InvoiceID: raiserView ? null : ((r.InvoiceID as number | null) ?? null),
+        NewAssignee: raiserView ? null : ((r.NewAssignee as string | null) ?? null),
         NewAwaitingRole: (r.NewAwaitingRole as string | null) ?? null,
         CreationSource: (r.CreationSource as string | null) ?? null,
       },

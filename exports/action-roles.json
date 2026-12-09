@@ -436,6 +436,16 @@
     "facilities",
     "facilities_manager"
   ],
+  "raiseJob": [
+    "accounts",
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director",
+    "facilities",
+    "facilities_manager",
+    "user"
+  ],
   "ratifyScheduleChange": [
     "director"
   ],
@@ -503,16 +513,6 @@
     "cfo",
     "director",
     "facilities_manager"
-  ],
-  "reportProblem": [
-    "accounts",
-    "accounts_manager",
-    "admin",
-    "cfo",
-    "director",
-    "facilities",
-    "facilities_manager",
-    "user"
   ],
   "requestScheduleChange": [
     "accounts",
