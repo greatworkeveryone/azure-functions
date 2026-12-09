@@ -45,6 +45,23 @@ export async function isFeatureEnabledForRoles(key: string, roles: readonly stri
   }
 }
 
+/**
+ * True when ANY role has an `enabled` row for `key`: for work that belongs to no signed-in person (a timer,
+ * a guard on a shared record). Same cache, same fail-closed rule as above.
+ */
+export async function isFeatureEnabledForAnyone(key: string, deps: FeatureFlagDeps): Promise<boolean> {
+  try {
+    const now = (deps.now ?? Date.now)();
+    if (cache === null || now - cache.loadedAt >= CACHE_MS || now < cache.loadedAt) {
+      cache = { enabled: await loadEnabled(deps.connection), loadedAt: now };
+    }
+    const prefix = `${key}|`;
+    return [...cache.enabled].some((entry) => entry.startsWith(prefix));
+  } catch {
+    return false;
+  }
+}
+
 /** Forget the cached table. For tests only. */
 export function resetFeatureFlagCache(): void {
   cache = null;

@@ -17,6 +17,7 @@ export const TIMER_NAMES = [
   "accessReportTimer",
   "commsSendTimer",
   "digestTimer",
+  "emailScreeningTimer",
   "schedulerTimer",
   "escalationSweepTimer",
   "leaseEventsGeneratorTimer",
