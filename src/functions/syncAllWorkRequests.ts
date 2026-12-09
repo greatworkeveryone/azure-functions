@@ -88,13 +88,13 @@ async function runSync(token: string, force: boolean, context: InvocationContext
 
 // ── Timer trigger — daily at 02:00 UTC ───────────────────────────────────────
 
-// MYBUILDINGS_SYNC_ENABLED="false" turns the nightly mirror refresh off. Unlike the sweep timers it is on
-// when unset: it only rewrites the WorkRequests mirror (Floorplan's own edits live in WorkRequestOverrides)
-// and has run nightly since launch. The admin POST below is unaffected. On staging, config/stagingGuard.ts
+// Opt-in, like every timer that writes: MYBUILDINGS_SYNC_ENABLED must equal "true" or the nightly mirror
+// refresh does nothing (unset, "True", "1" are all off). It rewrites the WorkRequests mirror (Floorplan's own
+// edits live in WorkRequestOverrides). The admin POST below is unaffected. On staging, config/stagingGuard.ts
 // refuses every non-GET call to myBuildings; this timer only reads from it.
 export async function syncAllWorkRequestsTimer(timer: Timer, context: InvocationContext): Promise<void> {
-  if (process.env.MYBUILDINGS_SYNC_ENABLED === "false") {
-    context.log("syncAllWorkRequests timer: off (MYBUILDINGS_SYNC_ENABLED=false)");
+  if (process.env.MYBUILDINGS_SYNC_ENABLED !== "true") {
+    context.log('syncAllWorkRequests timer: off (set MYBUILDINGS_SYNC_ENABLED=true to run it)');
     return;
   }
   if (timer.isPastDue) {

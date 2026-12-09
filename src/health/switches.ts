@@ -29,7 +29,7 @@ export function healthSwitches(env: NodeJS.ProcessEnv = process.env): HealthSwit
     escalationSweep: { mode: sweepMode(env), since: since ? (env.ESCALATION_SWEEP_SINCE ?? "").trim() : null },
     mybuildingsCloseOnDone: !isStaging(env) && env.MYBUILDINGS_CLOSE_ON_DONE === "true",
     mybuildingsContractorPush: !isStaging(env) && env.MYBUILDINGS_CONTRACTOR_PUSH !== "false",
-    mybuildingsSync: env.MYBUILDINGS_SYNC_ENABLED !== "false",
+    mybuildingsSync: env.MYBUILDINGS_SYNC_ENABLED === "true",
     privilegedGrantTwoPerson: twoPersonGrantEnabled(env),
     stagingGuardActive: isStaging(env),
   };

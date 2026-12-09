@@ -25,16 +25,15 @@ afterAll(() => {
 });
 
 describe("syncAllWorkRequestsTimer", () => {
-  it("does nothing, and opens no connection, when MYBUILDINGS_SYNC_ENABLED is false", async () => {
-    process.env.MYBUILDINGS_SYNC_ENABLED = "false";
+  it.each([undefined, "false", "True", "1", "yes", ""])("does nothing, and opens no connection, unless MYBUILDINGS_SYNC_ENABLED is exactly true (%j)", async (value) => {
+    if (value !== undefined) process.env.MYBUILDINGS_SYNC_ENABLED = value;
     await syncAllWorkRequestsTimer({} as Timer, ctx);
     expect(db.createRequestConnection).not.toHaveBeenCalled();
   });
 
-  it("still runs when the flag is unset or anything but false", async () => {
-    await syncAllWorkRequestsTimer({} as Timer, ctx);
+  it("runs when MYBUILDINGS_SYNC_ENABLED is true", async () => {
     process.env.MYBUILDINGS_SYNC_ENABLED = "true";
     await syncAllWorkRequestsTimer({} as Timer, ctx);
-    expect(db.createRequestConnection).toHaveBeenCalledTimes(2);
+    expect(db.createRequestConnection).toHaveBeenCalledTimes(1);
   });
 });
