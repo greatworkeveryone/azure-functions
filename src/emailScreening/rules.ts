@@ -7,7 +7,7 @@ import { readAttachmentFindings } from "./attachmentRules";
 import { readAuthResults, type AuthFacts } from "./authResults";
 import { asciiHost, FREE_MAIL_DOMAINS, hostScripts, isWithin, isIpHost, lookalikeOf, parseAddress, registrableDomain, unicodeHost } from "./domains";
 import { findInstructionsForAi } from "./injection";
-import { extractLinks, linkFacts, shownHost, type FoundLink } from "./links";
+import { extractLinkSet, FULL_CHECK_LINKS, linkFacts, shownHost, type ExtractedLinks, type FoundLink } from "./links";
 import { readRequests } from "./requests";
 import { hasBidi, hasInvisible, normaliseLine, printable } from "./text";
 import { DETAIL_MAX, MAX_FINDINGS, type Finding, type FindingCode, type FindingSeverity, type KnownWorld, type RulesResult, type ScreeningInput } from "./types";
@@ -19,11 +19,32 @@ const EMAIL_IN_NAME = /[^\s<>",;()]+@([^\s<>",;()]+)/;
 class Collector {
   readonly findings: Finding[] = [];
   private readonly seen = new Set<string>();
+  /** While set, at most `remaining` caution-or-worse findings are added, except that a danger is always added. Info never counts. */
+  private budget: { hit: boolean; remaining: number } | null = null;
+  /** A rule had more to say than was kept. */
+  limitHit = false;
+
+  withBudget(max: number, run: () => void): void {
+    this.budget = { hit: false, remaining: max };
+    try {
+      run();
+    } finally {
+      if (this.budget.hit) this.limitHit = true;
+      this.budget = null;
+    }
+  }
 
   add(code: FindingCode, severity: FindingSeverity, detail?: string | null): void {
     const clean = detail ? printable(detail, DETAIL_MAX) : null;
     const key = `${code}|${clean ?? ""}`;
     if (this.seen.has(key)) return;
+    if (this.budget !== null && severity !== "info") {
+      if (this.budget.remaining <= 0 && severity !== "danger") {
+        this.budget.hit = true;
+        return;
+      }
+      this.budget.remaining -= 1;
+    }
     this.seen.add(key);
     this.findings.push({ code, detail: clean === "" ? null : clean, severity });
   }
@@ -37,6 +58,9 @@ class Collector {
 interface Context {
   auth: AuthFacts;
   fromDomain: string | null;
+  links: ExtractedLinks;
+  /** The domains on record that a look-alike is measured against, worked out once. */
+  knownDomains: string[];
   /** Exchange vouched for the From address (DMARC pass, or an internal sender). */
   senderTrusted: boolean;
   world: KnownWorld;
@@ -142,7 +166,8 @@ function checkDisplayName(c: Collector, input: ScreeningInput, ctx: Context): vo
   }
 }
 
-function checkOneLink(c: Collector, link: FoundLink, ctx: Context): void {
+/** `full` runs every check; otherwise only the cheap danger-level ones (past the 60th link). */
+function checkOneLink(c: Collector, link: FoundLink, ctx: Context, full: boolean): void {
   const label = link.host !== "" ? link.host : printable(link.href, 80);
   if (ODD_SCHEMES.has(link.scheme)) {
     c.add("link_odd_scheme", "danger", `${link.scheme}: link`);
@@ -156,14 +181,14 @@ function checkOneLink(c: Collector, link: FoundLink, ctx: Context): void {
     c.add("link_raw_ip", "danger", label);
     return;
   }
-  if (facts.isShortener) c.add("link_shortener", ctx.senderTrusted ? "caution" : "danger", label);
+  if (full && facts.isShortener) c.add("link_shortener", ctx.senderTrusted ? "caution" : "danger", label);
   if (facts.mixedScript) c.add("link_lookalike", "danger", `${unicodeHost(link.host)} (letters from more than one alphabet)`);
-  else if (facts.punycode || facts.nonLatin) c.add("link_punycode", "caution", `${unicodeHost(link.host)} (${link.host})`);
+  else if (full && (facts.punycode || facts.nonLatin)) c.add("link_punycode", "caution", `${unicodeHost(link.host)} (${link.host})`);
 
   const known = isKnown(link.host, ctx.world) || [...ctx.world.trustedLinkDomains].some((d) => isWithin(link.host, d));
   const own = ctx.fromDomain !== null && registrableDomain(link.host) === registrableDomain(ctx.fromDomain);
   if (!known && !own && !FREE_MAIL_DOMAINS.has(facts.registrable)) {
-    const imitates = lookalikeOf(link.host, knownDomainList(ctx.world));
+    const imitates = lookalikeOf(link.host, ctx.knownDomains);
     if (imitates !== null) {
       c.add("link_lookalike", "danger", `${link.host} imitates ${imitates.of}`);
     }
@@ -173,16 +198,15 @@ function checkOneLink(c: Collector, link: FoundLink, ctx: Context): void {
   if (claimed !== null && registrableDomain(claimed) !== facts.registrable) {
     c.add("link_text_mismatch", "danger", `shows ${claimed} but goes to ${link.host}`);
   }
-  if (!known && !own) c.add("link_unfamiliar", ctx.senderTrusted ? "info" : "caution", link.host);
+  if (full && !known && !own) c.add("link_unfamiliar", ctx.senderTrusted ? "info" : "caution", link.host);
 }
 
-function checkLinks(c: Collector, input: ScreeningInput, ctx: Context): void {
-  const links = extractLinks(`${input.subject ?? ""}\n${input.body ?? ""}`);
-  const before = c.findings.length;
-  for (const link of links) {
-    if (c.findings.length - before >= MAX_LINK_FINDINGS) break;
-    checkOneLink(c, link, ctx);
-  }
+function checkLinks(c: Collector, ctx: Context): void {
+  const { links, truncated } = ctx.links;
+  c.withBudget(MAX_LINK_FINDINGS, () => {
+    links.forEach((link, index) => checkOneLink(c, link, ctx, index < FULL_CHECK_LINKS));
+  });
+  if (truncated || links.length > FULL_CHECK_LINKS) c.limitHit = true;
 }
 
 function checkAttachments(c: Collector, input: ScreeningInput): void {
@@ -204,7 +228,7 @@ function checkAttachments(c: Collector, input: ScreeningInput): void {
 function checkRequests(c: Collector, input: ScreeningInput, ctx: Context): void {
   const texts = [input.subject, input.body];
   const facts = readRequests(texts);
-  const hasLink = extractLinks(`${input.subject ?? ""}\n${input.body ?? ""}`).length > 0;
+  const hasLink = ctx.links.links.length > 0;
   const known = ctx.fromDomain !== null && isKnown(ctx.fromDomain, ctx.world);
   if (facts.codeRequest) c.add("code_request", "danger", "asks for a code or for a sign-in to be approved");
   if (facts.codePresent) c.add("code_present", "caution", "contains a one-time code");
@@ -228,7 +252,8 @@ export function runRules(input: ScreeningInput, world: KnownWorld): RulesResult 
   const fromDomain = from?.domain ?? null;
   const internalSender = auth.internal && fromDomain !== null && [...world.orgDomains].some((d) => isWithin(fromDomain, d));
   const senderTrusted = input.source === "graph" && (input.senderAuthenticated === true || internalSender);
-  const ctx: Context = { auth, fromDomain, senderTrusted, world };
+  const links = extractLinkSet(`${input.subject ?? ""}\n${input.body ?? ""}`);
+  const ctx: Context = { auth, fromDomain, knownDomains: knownDomainList(world), links, senderTrusted, world };
   const c = new Collector();
 
   if (from === null) c.add("auth_not_verified", "caution", "no sender address");
@@ -236,11 +261,24 @@ export function runRules(input: ScreeningInput, world: KnownWorld): RulesResult 
   checkAuthentication(c, input, ctx);
   checkReplyTo(c, ctx);
   checkDisplayName(c, input, ctx);
-  checkLinks(c, input, ctx);
+  checkLinks(c, ctx);
   checkAttachments(c, input);
   checkRequests(c, input, ctx);
   checkInstructions(c, input);
   if (input.readerSuspicious) c.add("reader_flagged", "caution", "the existing mail reader flagged it");
+
+  // A limit that hid part of the email is itself a warning: padding must not be a way to hide a finding. With a
+  // request for a code or a bank-details change in what was read, it is a danger.
+  if (input.bodyTruncated === true) c.limitHit = true;
+
+  const rank: Record<FindingSeverity, number> = { danger: 0, caution: 1, info: 2 };
+  const order = (list: Finding[]) => [...list].sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const warnings = order(c.findings.filter((f) => f.severity !== "info"));
+  if (warnings.length > MAX_FINDINGS - 1) c.limitHit = true;
+  if (c.limitHit) {
+    const request = c.findings.some((f) => f.code === "bank_details_change" || f.code === "code_request");
+    c.add("screening_limit_reached", request ? "danger" : "caution", "more than could be read or kept: the rest was not checked");
+  }
 
   // Changed bank details alongside any other warning sign is how invoice fraud looks.
   if (c.findings.some((f) => f.code === "bank_details_change") && c.findings.some((f) => f.severity !== "info" && !["bank_details_change", "bank_details_present"].includes(f.code))) {
@@ -248,7 +286,9 @@ export function runRules(input: ScreeningInput, world: KnownWorld): RulesResult 
     c.findings[at] = { ...c.findings[at], severity: "danger" };
   }
 
-  const rank: Record<FindingSeverity, number> = { danger: 0, caution: 1, info: 2 };
-  const ordered = [...c.findings].sort((a, b) => rank[a.severity] - rank[b.severity]);
-  return { findings: ordered.slice(0, MAX_FINDINGS) };
+  // Warnings are kept before anything else (the limit finding is always among them); information fills what room is left.
+  const all = order(c.findings);
+  const kept = all.filter((f) => f.severity !== "info").slice(0, MAX_FINDINGS);
+  const info = all.filter((f) => f.severity === "info").slice(0, MAX_FINDINGS - kept.length);
+  return { findings: [...kept, ...info] };
 }

@@ -21,7 +21,10 @@ export interface FoundLink {
   text: string | null;
 }
 
-const MAX_LINKS = 60;
+/** Links given the full set of checks. */
+export const FULL_CHECK_LINKS = 60;
+/** Links read at all; each gets the cheap danger-level checks. Past this, the cap itself is a finding. */
+const MAX_LINKS = 500;
 const MAX_HREF = 2048;
 const ANCHOR_RE = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a\s*>/gi;
 const MARKDOWN_RE = /\[([^\]\n]{1,300})\]\(\s*<?([^)\s>]+)>?\s*\)/g;
@@ -77,16 +80,26 @@ function stripTags(html: string): string {
   return decodeEntities(html.replace(TAGS_RE, " ")).replace(/\s+/g, " ").trim();
 }
 
-/** Every link in the subject and body, at most 60, each once. Never fetches anything. */
-export function extractLinks(body: string | null | undefined): FoundLink[] {
-  if (!body) return [];
+export interface ExtractedLinks {
+  links: FoundLink[];
+  /** There were more links than were read. */
+  truncated: boolean;
+}
+
+/** The first links in the subject and body (at most 500), each once, and whether there were more. Never fetches anything. */
+export function extractLinkSet(body: string | null | undefined): ExtractedLinks {
   const links: FoundLink[] = [];
+  let truncated = false;
+  if (!body) return { links, truncated };
   const text = body.replace(/\[\.\]|\(\.\)|\[dot\]/gi, ".");
   const seen = new Set<string>();
   const add = (href: string, text: string | null) => {
-    if (links.length >= MAX_LINKS) return;
     const key = `${href}\u0000${text ?? ""}`;
     if (seen.has(key)) return;
+    if (links.length >= MAX_LINKS) {
+      truncated = true;
+      return;
+    }
     seen.add(key);
     links.push(describe(decodeEntities(href), text === null ? null : text.slice(0, 300)));
   };
@@ -105,7 +118,12 @@ export function extractLinks(body: string | null | undefined): FoundLink[] {
     return " ";
   });
   for (const match of rest.matchAll(BARE_RE)) add(match[0], null);
-  return links;
+  return { links, truncated };
+}
+
+/** The first 60 links in the subject and body, each once. Never fetches anything. */
+export function extractLinks(body: string | null | undefined): FoundLink[] {
+  return extractLinkSet(body).links.slice(0, FULL_CHECK_LINKS);
 }
 
 // A host-looking token in the words shown: "www.randazzo.properties", "pay.example.com/login". The tail is

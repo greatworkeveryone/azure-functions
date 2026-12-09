@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FINDING_CODES, TONE_LABELS } from "./types";
+import { WORLD } from "./fixtures";
+import { runRules } from "./rules";
 import { toScreeningInput, toStored } from "./store";
 import { FINDING_COPY } from "./copy";
 import { AI_REFUSAL_CODES } from "../ai/types";
@@ -20,7 +22,7 @@ describe("every value written fits its column (jest mocks SQL, so this is checke
     expect(Math.max(...AI_REFUSAL_CODES.map((c) => c.length))).toBeLessThanOrEqual(widthOf("EmailScreenings", "ToneRefusal"));
   });
   it("RulesVersion, PromptVersion and the tone labels JSON", () => {
-    expect("screening-rules@1".length).toBeLessThanOrEqual(widthOf("EmailScreenings", "RulesVersion"));
+    expect("screening-rules@2".length).toBeLessThanOrEqual(widthOf("EmailScreenings", "RulesVersion"));
     expect("email_screening_tone@12".length).toBeLessThanOrEqual(widthOf("EmailScreenings", "PromptVersion"));
     expect(JSON.stringify(TONE_LABELS).length).toBeLessThanOrEqual(widthOf("EmailScreenings", "ToneLabels"));
   });
@@ -41,6 +43,17 @@ describe("every value written fits its column (jest mocks SQL, so this is checke
   });
 });
 
+describe("a body padded past the reading limit", () => {
+  it("is flagged, and a bank-details change at the end is still read and ends up danger", () => {
+    const ask = "Please note our bank details have changed. New account: BSB 062-000 Account 12345678.";
+    const { input } = toScreeningInput({ Body: `${"padding ".repeat(40_000)}\n${ask}`, EmailID: 1, FromAddress: "accounts@acmeplumbing.com.au", Source: "graph", Subject: "s" });
+    expect(input.bodyTruncated).toBe(true);
+    const findings = runRules(input, WORLD).findings;
+    expect(findings.find((f) => f.code === "screening_limit_reached")?.severity).toBe("danger");
+    expect(findings.find((f) => f.code === "bank_details_change")?.severity).toBe("danger");
+  });
+});
+
 describe("reading rows back", () => {
   it("parses a stored row and tolerates damaged JSON", () => {
     const row = { CreatedAt: new Date(), EmailId: 4, Findings: '[{"code":"link_raw_ip","detail":"1.2.3.4","severity":"danger"}]', Level: "danger", ScreeningId: 8, ToneLabels: '["urgency_pressure"]', ToneRefusal: null, ToneStatus: "ok" };
@@ -57,6 +70,7 @@ describe("reading rows back", () => {
     expect(input.readerSuspicious).toBe(true);
     expect(input.senderAuthenticated).toBe(true);
     expect(input.body?.length).toBe(200_000);
+    expect(input.bodyTruncated).toBe(true);
     expect(JSON.stringify(input)).not.toContain("free text a model wrote");
   });
 });

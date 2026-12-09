@@ -267,3 +267,49 @@ describe("shape of the result", () => {
     for (const f of findings) expect(f.detail ?? "").not.toMatch(new RegExp(`[${CH.rlo}\\u0007]`));
   });
 });
+
+describe("limits cannot hide a finding", () => {
+  const benign = (n: number) => Array.from({ length: n }, (_, i) => `https://acmeplumbing.com.au/doc/${i}`).join(" ");
+  const BANK = "Please note our bank details have changed. New account: BSB 062-000 Account 12345678.";
+
+  it("a bad link after 60 benign ones is still found, and the email is flagged as not fully read", () => {
+    const findings = run({ body: `${benign(60)} <a href="https://evil.example.net/x">www.acmeplumbing.com.au</a>` });
+    expect(severityOf(findings, "link_text_mismatch")).toBe("danger");
+    expect(severityOf(findings, "screening_limit_reached")).toBe("caution");
+  });
+  it("a raw IP, an @ address and a javascript link past the 60th are danger too", () => {
+    const findings = run({ body: `${benign(61)} http://3232235777/login https://randazzo.properties@evil.example.net/ <a href="javascript:alert(1)">x</a>` });
+    expect(codes(findings)).toEqual(expect.arrayContaining(["link_raw_ip", "link_userinfo", "link_odd_scheme"]));
+  });
+  it("sixty or fewer links is not a limit", () => {
+    expect(codes(run({ body: benign(60) }))).not.toContain("screening_limit_reached");
+  });
+  it("13 info findings do not push a later danger out", () => {
+    const unfamiliar = Array.from({ length: 13 }, (_, i) => `https://host${i}.example.org/`).join(" ");
+    const findings = run({ body: `${unfamiliar} https://evil.example.net/ <a href="https://evil.example.net/y">www.acmeplumbing.com.au</a>` });
+    expect(findings.filter((f) => f.code === "link_unfamiliar" && f.severity === "info").length).toBeGreaterThan(0);
+    expect(severityOf(findings, "link_text_mismatch")).toBe("danger");
+  });
+  it("more caution findings than are kept is itself a caution, and danger ones survive", () => {
+    const unfamiliar20 = Array.from({ length: 20 }, (_, i) => `https://host${i}.example.org/`).join(" ");
+    const findings = run({ body: `${unfamiliar20} https://evil.example.net/ <a href="https://evil.example.net/y">www.acmeplumbing.com.au</a>`, senderAuthenticated: false });
+    expect(severityOf(findings, "screening_limit_reached")).toBe("caution");
+    expect(severityOf(findings, "link_text_mismatch")).toBe("danger");
+  });
+  it("a body cut at the reading limit is a caution, and danger beside a bank-details change", () => {
+    expect(severityOf(run({ body: "short", bodyTruncated: true }), "screening_limit_reached")).toBe("caution");
+    const findings = run({ body: BANK, bodyTruncated: true });
+    expect(severityOf(findings, "screening_limit_reached")).toBe("danger");
+    expect(severityOf(findings, "bank_details_change")).toBe("danger");
+  });
+  it("a code request beside a limit is danger", () => {
+    const findings = run({ body: `${benign(61)} Please read out the verification code we just sent you.` });
+    expect(severityOf(findings, "screening_limit_reached")).toBe("danger");
+  });
+  it("stays fast and linear on a body of thousands of links", () => {
+    const started = Date.now();
+    const findings = run({ body: Array.from({ length: 5000 }, (_, i) => `https://h${i}.example.com/ `).join("") });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(codes(findings)).toContain("screening_limit_reached");
+  });
+});

@@ -42,6 +42,7 @@ export const FINDING_COPY: Record<FindingCode, FindingCopy> = {
   reader_flagged: { advice: "Read it carefully before acting on it.", title: "The mail reader marked this as suspicious." },
   reply_to_differs: { advice: "Reply to the address you already have.", title: "Replies would go to a different address from the sender's." },
   reply_to_risky: { advice: `Do not reply to this. ${PHONE}`, title: "Replies would go to a different, doubtful address." },
+  screening_limit_reached: { advice: "Read the whole email yourself before acting on it, and check by phone if it asks for money or a sign-in.", title: "This email is too long or has too many links for us to check all of it." },
   sender_homoglyph: { advice: PHONE, title: "The sender's address is made to look like one we know." },
   sender_hidden_characters: { advice: PHONE, title: "The sender's name or address has hidden characters in it." },
   sender_idn: { advice: "Check you know this sender.", title: "The sender's address uses unusual letters." },

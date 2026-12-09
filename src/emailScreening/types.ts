@@ -47,6 +47,7 @@ export const FINDING_CODES = [
   "ai_instructions",
   "ai_instructions_strong",
   "reader_flagged",
+  "screening_limit_reached",
   "tone_urgency_pressure",
   "tone_authority_claim",
   "tone_payment_redirection",
@@ -76,6 +77,8 @@ export interface ScreeningInput {
   /** The stored Authentication-Results text, with any X-Floorplan-* lines (src/email/headerFacts.ts). */
   authenticationResults: string | null;
   body: string | null;
+  /** The stored body was cut to fit the reading limit (the start and the end were kept). */
+  bodyTruncated?: boolean;
   fromAddress: string | null;
   fromName: string | null;
   /** AIParsedData.suspicious === true: the existing reader's own flag. Only the boolean is used. */
@@ -116,4 +119,4 @@ export interface ScreeningResult {
   toneStatus: ToneStatus;
 }
 
-export const RULES_VERSION = "screening-rules@1";
+export const RULES_VERSION = "screening-rules@2";

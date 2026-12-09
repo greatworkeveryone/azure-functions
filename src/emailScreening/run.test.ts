@@ -57,7 +57,7 @@ describe("runScreeningBatch", () => {
     const summary = await runScreeningBatch(connection, { now: () => NOW, tone, world: WORLD });
     expect(summary).toEqual({ failed: 0, screened: 2, toneUnavailable: 0 });
     const [first, second] = inserts().map(paramsOf);
-    expect(first).toMatchObject({ EmailId: 1, Level: "caution", ScreenedBy: "timer", ToneStatus: "ok", RulesVersion: "screening-rules@1", PromptVersion: "email_screening_tone@1" });
+    expect(first).toMatchObject({ EmailId: 1, Level: "caution", ScreenedBy: "timer", ToneStatus: "ok", RulesVersion: "screening-rules@2", PromptVersion: "email_screening_tone@1" });
     expect(first.ToneLabels).toBe('["urgency_pressure"]');
     expect(second).toMatchObject({ EmailId: 2, Level: "danger" });
     expect(JSON.parse(second.Findings as string).map((f: { code: string }) => f.code)).toContain("ai_instructions_strong");

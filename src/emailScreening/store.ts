@@ -33,6 +33,14 @@ export interface StoredOverride {
 }
 
 const MAX_EMAIL_CHARS = 200_000;
+/** When a body is over the limit the end is kept as well as the start: padding is added in the middle or the front. */
+const TAIL_CHARS = 20_000;
+
+function readBody(value: unknown): { body: string | null; truncated: boolean } {
+  if (typeof value !== "string") return { body: null, truncated: false };
+  if (value.length <= MAX_EMAIL_CHARS) return { body: value, truncated: false };
+  return { body: `${value.slice(0, MAX_EMAIL_CHARS - TAIL_CHARS - 1)}\n${value.slice(-TAIL_CHARS)}`, truncated: true };
+}
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string") return fallback;
@@ -167,13 +175,15 @@ function attachmentNames(raw: unknown): string[] {
 
 export function toScreeningInput(row: Record<string, unknown>): EmailForScreening {
   const parsed = parseJson<Record<string, unknown> | null>(row.AIParsedData, null);
+  const body = readBody(row.Body);
   const text = (value: unknown, max: number): string | null => (typeof value === "string" ? value.slice(0, max) : null);
   return {
     emailId: Number(row.EmailID),
     input: {
       attachmentNames: attachmentNames(row.AttachmentBlobs),
       authenticationResults: text(row.AuthenticationResults, 4000),
-      body: text(row.Body, MAX_EMAIL_CHARS),
+      body: body.body,
+      bodyTruncated: body.truncated,
       fromAddress: text(row.FromAddress, 500),
       fromName: text(row.FromName, 500),
       readerSuspicious: parsed !== null && typeof parsed === "object" && parsed.suspicious === true,
