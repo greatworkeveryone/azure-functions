@@ -493,7 +493,8 @@ async function updateWorkRequest(request: HttpRequest, context: InvocationContex
     }
 
     context.log(`Updating WR ${WorkRequestID} via myBuildings bulkStatusUpdate`);
-    await bulkStatusUpdate([bulkItem]);
+    const answer = await bulkStatusUpdate([bulkItem]);
+    if (answer?.outcome === "failed") throw new Error("myBuildings refused the update");
 
     // Re-fetch from myBuildings so our DB and response have the new LastModifiedDate
     const updated = await fetchWorkRequestById(WorkRequestID);

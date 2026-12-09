@@ -15,6 +15,7 @@ export const MB_WR_STATUS = { CANCELLED: 5, CLOSED: 4, IN_PROGRESS: 2, NEW: 1, O
 
 export const CLOSE_SUCCESS_TEXT = "Work request closed in myBuildings.";
 export const CLOSE_FAILURE_TEXT = "The work request could not be closed in myBuildings. Close it there.";
+export const CLOSE_UNCONFIRMED_TEXT = "The work request could not be confirmed as closed in myBuildings; check it in myBuildings.";
 export const CLOSE_EVENT_TYPE = "mybuildings_close";
 
 export type CloseOnDoneOutcome = { result: "closed" } | { result: "failed" } | { reason: string; result: "skipped" };
@@ -98,21 +99,45 @@ export async function closeWorkRequestForDoneJob(
     );
     if (Number(others?.Open ?? 0) > 0) return skipped(log, jobId, "other_job_open");
 
+    let outcome: "success" | "failed" | "unknown" = "unknown";
+    let fresh: Awaited<ReturnType<typeof fetchWorkRequestById>> = null;
     try {
       // No TotalCost: myBuildings rejects null.
-      await within(
+      const answer = await within(
         CLOSE_TIMEOUT_MS,
         bulkStatusUpdate([{ Comment: `Closed in Floorplan. Job ${jobId}.`, NewStatusID: MB_WR_STATUS.CLOSED, WorkRequestID: workRequestId }]),
       );
+      const said = answer?.outcome;
+      outcome = said === "success" ? "success" : said === "failed" ? "failed" : "unknown";
     } catch (err) {
       if (err instanceof MyBuildingsStagingWriteError) return skipped(log, jobId, "staging");
-      log.error(`mybuildings close-on-done: job ${jobId} failed: ${err instanceof Error ? err.name : "error"}`);
+      log.error(`mybuildings close-on-done: job ${jobId} write did not complete: ${err instanceof Error ? err.name : "error"}`);
+    }
+
+    // Anything not clearly a success (timeout, error, empty or unreadable 200): the request may still
+    // have been closed, so read it back and record what is true.
+    if (outcome === "unknown") {
+      try {
+        fresh = await within(CLOSE_TIMEOUT_MS, fetchWorkRequestById(workRequestId));
+        if (fresh?.StatusID === MB_WR_STATUS.CLOSED) outcome = "success";
+        else if (fresh && fresh.StatusID != null) outcome = "failed";
+      } catch (err) {
+        log.error(`mybuildings close-on-done: job ${jobId} read-back failed: ${err instanceof Error ? err.name : "error"}`);
+      }
+      if (outcome === "unknown") {
+        await recordEvent(connection, jobId, CLOSE_UNCONFIRMED_TEXT, log);
+        return { result: "failed" };
+      }
+    }
+
+    if (outcome === "failed") {
+      log.error(`mybuildings close-on-done: job ${jobId} was not closed in myBuildings`);
       await recordEvent(connection, jobId, CLOSE_FAILURE_TEXT, log);
       return { result: "failed" };
     }
 
     try {
-      const updated = await fetchWorkRequestById(workRequestId);
+      const updated = fresh ?? (await within(CLOSE_TIMEOUT_MS, fetchWorkRequestById(workRequestId)));
       if (updated) await upsertWorkRequest(connection, updated);
     } catch (err) {
       log.error(`mybuildings close-on-done: job ${jobId} closed but mirror refresh failed: ${err instanceof Error ? err.name : "error"}`);

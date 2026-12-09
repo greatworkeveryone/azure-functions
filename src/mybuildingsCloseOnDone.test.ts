@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { closeWorkRequestForDoneJob, CLOSE_FAILURE_TEXT,
+import { closeWorkRequestForDoneJob, CLOSE_FAILURE_TEXT, CLOSE_UNCONFIRMED_TEXT,
   CLOSE_TIMEOUT_MS, CLOSE_SUCCESS_TEXT } from "./mybuildingsCloseOnDone";
 import { executeQuery } from "./db";
 import { insertJobEvent } from "./jobDecisions/decisionsStore";
@@ -37,7 +37,8 @@ function db(over: { job?: object | null; wr?: object | null; open?: number } = {
 beforeEach(() => {
   jest.clearAllMocks();
   isTest.mockResolvedValue(false);
-  (fetchWorkRequestById as jest.Mock).mockResolvedValue({ WorkRequestID: 77 });
+  (fetchWorkRequestById as jest.Mock).mockResolvedValue({ StatusID: 4, WorkRequestID: 77 });
+  update.mockResolvedValue({ outcome: "success" });
   db();
 });
 
@@ -73,16 +74,54 @@ it("closes the work request with exactly the fixed payload, then records success
   expect(event).toHaveBeenCalledWith(conn, expect.objectContaining({ jobId: 5, text: CLOSE_SUCCESS_TEXT }));
 });
 
+const fetchWr = fetchWorkRequestById as jest.Mock;
+const texts = () => event.mock.calls.map((c) => c[1].text);
+
+it("a 200 that carries a failure is not recorded as closed", async () => {
+  update.mockResolvedValue({ outcome: "failed" });
+  await expect(closeWorkRequestForDoneJob(conn, 5, log, ON)).resolves.toEqual({ result: "failed" });
+  expect(texts()).toEqual([CLOSE_FAILURE_TEXT]);
+});
+
+it("an unreadable 200 is checked by reading the request back: closed means success", async () => {
+  update.mockResolvedValue({ outcome: "unreadable" });
+  await expect(closeWorkRequestForDoneJob(conn, 5, log, ON)).resolves.toEqual({ result: "closed" });
+  expect(fetchWr).toHaveBeenCalledWith(77);
+  expect(texts()).toEqual([CLOSE_SUCCESS_TEXT]);
+});
+
+it("an unreadable 200 with the request still open is a failure", async () => {
+  update.mockResolvedValue({ outcome: "unreadable" });
+  fetchWr.mockResolvedValue({ StatusID: 2, WorkRequestID: 77 });
+  await expect(closeWorkRequestForDoneJob(conn, 5, log, ON)).resolves.toEqual({ result: "failed" });
+  expect(texts()).toEqual([CLOSE_FAILURE_TEXT]);
+});
+
+it("a write error that did land (request now closed) is not reported as a failure", async () => {
+  update.mockRejectedValue(new Error("socket hang up"));
+  await expect(closeWorkRequestForDoneJob(conn, 5, log, ON)).resolves.toEqual({ result: "closed" });
+  expect(texts()).toEqual([CLOSE_SUCCESS_TEXT]);
+});
+
+it("says so when it cannot tell", async () => {
+  update.mockResolvedValue({ outcome: "unreadable" });
+  fetchWr.mockRejectedValue(new Error("down"));
+  await expect(closeWorkRequestForDoneJob(conn, 5, log, ON)).resolves.toEqual({ result: "failed" });
+  expect(texts()).toEqual([CLOSE_UNCONFIRMED_TEXT]);
+});
+
 it("resolves and records a failure when myBuildings throws", async () => {
   update.mockRejectedValue(new Error("boom https://secret.example token"));
+  fetchWr.mockResolvedValue({ StatusID: 2, WorkRequestID: 77 });
   await expect(closeWorkRequestForDoneJob(conn, 5, log, ON)).resolves.toEqual({ result: "failed" });
   expect(event).toHaveBeenCalledWith(conn, expect.objectContaining({ text: CLOSE_FAILURE_TEXT }));
   expect(JSON.stringify(log.error.mock.calls)).not.toMatch(/secret|token/);
 });
 
-it("records a failure when myBuildings does not answer in time", async () => {
+it("records a failure when myBuildings does not answer in time and the request is still open", async () => {
   jest.useFakeTimers();
   try {
+    fetchWr.mockResolvedValue({ StatusID: 2, WorkRequestID: 77 });
     update.mockReturnValue(new Promise(() => {}));
     const pending = closeWorkRequestForDoneJob(conn, 5, log, ON);
     await jest.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS + 1);
