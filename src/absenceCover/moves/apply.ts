@@ -19,7 +19,7 @@ import { insertCoverAction } from "../coverActionStore";
 import { neutralReason } from "../absence";
 import { COVER_ACTOR_NAME, type AbsentPerson, type CoverActionKind, type CoverItem } from "../types";
 import { MOVERS } from "./domain";
-import { raiseCoverNotice } from "./notice";
+import { raiseCoverNotice, raiseSenderNotice } from "./notice";
 import { MoveRefused, type MoveActor } from "./types";
 
 export interface ApplyInput {
@@ -84,8 +84,24 @@ async function pushUpTheLadder(connection: Connection, input: ApplyInput): Promi
   const toUserId = next.next.targetUserId;
   const where = toUserId === null ? roleLabel(next.next.targetRole) : "";
   const text = where ? `${input.reasonText} It went up to ${where}.` : input.reasonText;
-  const coverActionId = await inTransaction(connection, () => insertCoverAction(connection, ledgerRowFor({ ...input, reasonText: text }, toUserId)));
-  return { announce: NOTHING_TO_SEND, coverActionId, status: "applied", toUserId };
+  let announce: () => Promise<void> = NOTHING_TO_SEND;
+  const coverActionId = await inTransaction(connection, async () => {
+    const id = await insertCoverAction(connection, ledgerRowFor({ ...input, reasonText: text }, toUserId));
+    announce = await withSenderNotice(connection, input, id, toUserId, NOTHING_TO_SEND);
+    return id;
+  });
+  return { announce, coverActionId, status: "applied", toUserId };
+}
+
+/** Adds the original sender's notice to the cover's, when the item has a sender who is somebody else. Live moves only. */
+async function withSenderNotice(connection: Connection, input: ApplyInput, coverActionId: number, toUserId: number | null, first: () => Promise<void>): Promise<() => Promise<void>> {
+  const sender = input.item.raisedByUserId;
+  if (input.dryRun === true || sender === null || sender === toUserId || sender === input.absent.userId) return first;
+  const second = await raiseSenderNotice(connection, { coverActionId, deepLink: input.item.deepLink, senderUserId: sender });
+  return async () => {
+    await first();
+    await second();
+  };
 }
 
 export async function applyCoverAction(connection: Connection, input: ApplyInput): Promise<ApplyResult> {
@@ -114,6 +130,7 @@ export async function applyCoverAction(connection: Connection, input: ApplyInput
     }
     const coverActionId = await insertCoverAction(connection, ledgerRowFor(input, cover.userId));
     announce = await raiseCoverNotice(connection, { coverActionId, deepLink: item.deepLink, toUserId: cover.userId });
+    announce = await withSenderNotice(connection, input, coverActionId, cover.userId, announce);
     return coverActionId;
   }).catch((error: unknown) => {
     if (error instanceof MoveRefused) return null;

@@ -67,6 +67,16 @@ describe("buildOverview: who is away", () => {
     expect((await buildOverview(conn, manager, both, "live")).suggested.map((entry) => entry.itemId)).toEqual(["1"]);
   });
 
+  it("lists people who are not back yet, with the day their leave ended, for the people who manage them", async () => {
+    const stillOut = [
+      { endDate: "2026-10-23", lastSeenOn: null, leaveRequestId: 11, name: "Fay Facilities", quietBusinessDays: 0, role: "facilities", startDate: "2026-10-19", userId: 1 },
+      { endDate: "2026-10-22", lastSeenOn: null, leaveRequestId: 12, name: "Ann Accounts", quietBusinessDays: 1, role: "accounts", startDate: "2026-10-19", userId: 3 },
+    ];
+    const result = await buildOverview(conn, manager, { ...view([]), stillOut }, "live");
+    expect(result.notBackYet).toEqual([{ leaveEndedOn: "2026-10-23", name: "Fay Facilities", role: "facilities", userId: 1 }]);
+    expect((await buildOverview(conn, director, { ...view([]), stillOut }, "live")).notBackYet.map((person) => person.name)).toEqual(["Fay Facilities", "Ann Accounts"]);
+  });
+
   it("shows admin nothing: admin arranges nobody's work", async () => {
     const result = await buildOverview(conn, { name: "Ada", roles: ["admin"], userId: 9 }, view([item({ dueAt: due("2026-10-28") })]), "live");
     expect(result.away).toEqual([]);

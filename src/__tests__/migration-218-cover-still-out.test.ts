@@ -32,6 +32,11 @@ describe("migration 218", () => {
     expect(code).toMatch(/ViewedAt\s+DATETIME2\(3\)\s+NOT NULL CONSTRAINT DF_CoverHandbackViews_ViewedAt DEFAULT SYSUTCDATETIME\(\)/);
   });
 
+  it("seeds the sender notice policy the same way", () => {
+    expect(code).toContain("N'cover.sender_told', N'attention', 0, N'business', N'no', N'[{\"userTarget\":true}]', 1");
+    expect(code.match(/WHEN MATCHED/g)).toBeNull();
+  });
+
   it("seeds the notice policy without overwriting an admin's edit", () => {
     expect(code).toContain("MERGE dbo.EscalationPolicies");
     expect(code).toContain("WHEN NOT MATCHED BY TARGET THEN");

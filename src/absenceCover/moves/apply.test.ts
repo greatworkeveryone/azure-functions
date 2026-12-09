@@ -18,12 +18,12 @@ jest.mock("../../rentReview/store", () => ({
   }),
 }));
 jest.mock("../coverActionStore", () => ({ insertCoverAction: jest.fn(async () => { log.push("ledger"); return 901; }) }));
-jest.mock("./notice", () => ({ raiseCoverNotice: jest.fn(async () => { log.push("notice"); return jest.fn(async () => { log.push("announce"); }); }) }));
+jest.mock("./notice", () => ({ raiseSenderNotice: jest.fn(async () => { log.push("sender notice"); return jest.fn(async () => { log.push("sender announce"); }); }), raiseCoverNotice: jest.fn(async () => { log.push("notice"); return jest.fn(async () => { log.push("announce"); }); }) }));
 jest.mock("./domain", () => ({ MOVERS: { job_assignee: jest.fn() } }));
 jest.mock("../../escalation/engine", () => ({ escalateFurther: jest.fn() }));
 
 const store = jest.requireMock("../coverActionStore") as { insertCoverAction: jest.Mock };
-const notice = jest.requireMock("./notice") as { raiseCoverNotice: jest.Mock };
+const notice = jest.requireMock("./notice") as { raiseCoverNotice: jest.Mock; raiseSenderNotice: jest.Mock };
 const domain = jest.requireMock("./domain") as { MOVERS: { job_assignee: jest.Mock } };
 const engine = jest.requireMock("../../escalation/engine") as { escalateFurther: jest.Mock };
 const conn = {} as never;
@@ -188,5 +188,30 @@ describe("applyCoverAction: suggested and kept", () => {
   it("marks a dry run's rows as dry", async () => {
     await applyCoverAction(conn, input({ action: "suggested", dryRun: true }));
     expect(store.insertCoverAction.mock.calls[0][1]).toMatchObject({ dryRun: true });
+  });
+});
+
+describe("applyCoverAction: the original sender is never left in the dark (notes/m2)", () => {
+  it("tells whoever sent it, in the same transaction as the move, once, and emails after the commit", async () => {
+    const result = await applyCoverAction(conn, input({ item: item({ raisedByUserId: 3, type: "decision_request" }) }));
+    expect(log).toEqual(["begin", "move", "ledger", "notice", "sender notice", "commit"]);
+    expect(notice.raiseSenderNotice).toHaveBeenCalledTimes(1);
+    expect(notice.raiseSenderNotice).toHaveBeenCalledWith(conn, expect.objectContaining({ coverActionId: 901, senderUserId: 3 }));
+    if (result.status === "applied") await result.announce();
+    expect(log.slice(-2)).toEqual(["announce", "sender announce"]);
+  });
+
+  it.each([
+    ["has no known sender", { raisedByUserId: null }],
+    ["was sent by the cover themselves", { raisedByUserId: 2 }],
+    ["was sent by the person who is away", { raisedByUserId: 1 }],
+  ])("says nothing extra when it %s", async (_label, over) => {
+    await applyCoverAction(conn, input({ item: item(over) }));
+    expect(notice.raiseSenderNotice).not.toHaveBeenCalled();
+  });
+
+  it("tells nobody in a dry run, which only writes suggestions", async () => {
+    await applyCoverAction(conn, input({ action: "suggested", dryRun: true, item: item({ raisedByUserId: 3 }) }));
+    expect(notice.raiseSenderNotice).not.toHaveBeenCalled();
   });
 });

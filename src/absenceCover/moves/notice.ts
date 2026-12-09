@@ -6,6 +6,7 @@
 
 import type { Connection } from "tedious";
 import { ABSENCE_COVER_SUBJECT } from "../../escalation/adapters/absenceCover";
+import { ABSENCE_SENDER_TOLD_SUBJECT } from "../../escalation/adapters/absenceSenderTold";
 import { raiseWithin } from "../../escalation/engine";
 import { EscalationError } from "../../escalation/errors";
 import { COVER_ACTOR_NAME } from "../types";
@@ -36,6 +37,38 @@ export async function raiseCoverNotice(connection: Connection, input: NoticeInpu
     };
   } catch (error) {
     if (error instanceof EscalationError && error.code === "policy_inactive") return async () => undefined;
+    throw error;
+  }
+}
+
+export interface SenderNoticeInput {
+  coverActionId: number;
+  deepLink: string;
+  senderUserId: number;
+}
+
+/**
+ * The original sender is told once, in the app, that what they sent went to a cover (notes/m2: never a silent
+ * redirect). Raised inside the move's transaction; the email goes out after the commit. A switched-off policy means
+ * no notice, not no move.
+ */
+export async function raiseSenderNotice(connection: Connection, input: SenderNoticeInput): Promise<() => Promise<void>> {
+  try {
+    const raised = await raiseWithin(connection, {
+      actor: { kind: "system", name: COVER_ACTOR_NAME },
+      context: { deepLink: input.deepLink },
+      coverAtSend: false,
+      policyKey: "cover.sender_told",
+      skipConditionCheck: true,
+      subjectId: String(input.coverActionId),
+      subjectType: ABSENCE_SENDER_TOLD_SUBJECT,
+      userTargets: [input.senderUserId],
+    });
+    return async () => {
+      await raised.announce();
+    };
+  } catch (error) {
+    if (error instanceof EscalationError && (error.code === "policy_inactive" || error.code === "unknown_policy")) return async () => undefined;
     throw error;
   }
 }

@@ -4,6 +4,7 @@
 // modules with registerAdapter.
 
 import { absenceCoverAdapter } from "./absenceCover";
+import { absenceSenderToldAdapter } from "./absenceSenderTold";
 import { absenceStillOutAdapter } from "./absenceStillOut";
 import { approvalAttributionAdapter } from "./approvalAttribution";
 import { broadcastAdapter } from "./broadcast";
@@ -22,6 +23,7 @@ import { systemAdapter } from "./system";
 import { tenancyAdapter } from "./tenancy";
 
 registerAdapter(absenceCoverAdapter);
+registerAdapter(absenceSenderToldAdapter);
 registerAdapter(absenceStillOutAdapter);
 registerAdapter(approvalAttributionAdapter);
 registerAdapter(broadcastAdapter);

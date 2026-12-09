@@ -75,8 +75,18 @@ export interface MovedDto {
   to: PersonRef | null;
 }
 
+/** Leave ended and no sign-in since: cover is still receiving their new work (notes/m2). */
+export interface NotBackYetDto {
+  /** The day their recorded leave ended (YYYY-MM-DD). */
+  leaveEndedOn: string;
+  name: string;
+  role: string;
+  userId: number;
+}
+
 export interface OverviewDto {
   away: AwayDto[];
+  notBackYet: NotBackYetDto[];
   calendar: "holidays" | "weekends_only";
   inactivity: { available: boolean; days: number; reason: "off" | "stale" | null };
   mode: CoverMode;
@@ -168,6 +178,7 @@ export async function buildOverview(connection: Connection, caller: CoverCaller,
         userId: person.userId,
       };
     }),
+    notBackYet: view.stillOut.filter((person) => mine(person.userId)).map((person): NotBackYetDto => ({ leaveEndedOn: person.endDate, name: person.name, role: person.role, userId: person.userId })),
     calendar: holidayCalendarConfigured() ? "holidays" : "weekends_only",
     inactivity: { available: view.inactivityAvailable, days: inactivityDays(), reason: view.inactivityReason },
     mode,
