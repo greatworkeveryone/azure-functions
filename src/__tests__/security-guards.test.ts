@@ -24,7 +24,7 @@ const sourceFiles = (dir: string): string[] =>
 // requireProcedureApprover (src/procedureAccess.ts) is the same for publishProcedure.
 // performanceAccess (src/performance/http.ts) requires the capability and then exact director/admin roles;
 // performanceRoutes.test.ts and action-roles.parity.test.ts exercise both read and write boundaries.
-const GATE = /\b(requireRole|requireSignOffRole|requireProcedureApprover|authorize|authorizeWrite|authorizeActor|rolesForRequest|runControllerAction|withCaller|withMajorEvent|withDocumentRegister|performanceAccess)\s*(?:<[^>]*>)?\s*\(/;
+const GATE = /\b(requireRole|requireSignOffRole|requireProcedureApprover|authorize|authorizeWrite|authorizeActor|rolesForRequest|runControllerAction|withCaller|withMajorEvent|withDocumentRegister|withLibrarySections|performanceAccess)\s*(?:<[^>]*>)?\s*\(/;
 
 describe("the whole-business performance gate", () => {
   it("retains the shared requireRole check and exact-role refusal", () => {

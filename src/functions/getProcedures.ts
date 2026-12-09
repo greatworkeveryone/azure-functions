@@ -62,11 +62,12 @@ export async function getProcedures(request: HttpRequest, context: InvocationCon
     connection = await createRequestConnection(token);
     const rows = await executeQuery(
       connection,
-      `SELECT p.Slug, p.Category, p.Audience, p.SortOrder, p.Owner, p.EndorsementAuthority, p.EndorsementVersion,
+      `SELECT p.Slug, p.Category, p.Audience, p.SortOrder, p.Owner, p.EndorsementAuthority, p.EndorsementVersion, p.SectionId, sec.Name AS SectionName,
               v.VersionId, v.VersionNo, v.Title, v.Summary, v.BlocksJson, v.Status,
               v.CreatedBy, v.CreatedAt, v.ApprovedBy, v.ApprovedAt, v.PublishedAt, v.ReviewDue,
               v.ApprovalRequestedAt, v.ApprovalRequestedBy, v.ApprovalRequestedFromUserId, v.ApprovalRequestedFromName
        FROM dbo.Procedures p
+       LEFT JOIN dbo.LibrarySections sec ON sec.SectionId = p.SectionId
        LEFT JOIN dbo.ProcedureVersions v ON v.Slug = p.Slug
        ORDER BY p.SortOrder, p.Slug, v.VersionNo DESC`,
     );
@@ -84,6 +85,8 @@ export async function getProcedures(request: HttpRequest, context: InvocationCon
           endorsementAuthority: row.EndorsementAuthority ?? "team",
           endorsementVersion: Number(row.EndorsementVersion ?? 0),
           category: String(row.Category),
+          sectionId: row.SectionId === null || row.SectionId === undefined ? null : Number(row.SectionId),
+          sectionName: row.SectionName ?? null,
           order: Number(row.SortOrder),
           owner: row.Owner ?? undefined,
           slug,

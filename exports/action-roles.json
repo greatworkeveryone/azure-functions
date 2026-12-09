@@ -346,6 +346,13 @@
   "manageFloorplanImprovements": [
     "director"
   ],
+  "manageLibrarySections": [
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director",
+    "facilities_manager"
+  ],
   "manageMajorEvents": [
     "admin",
     "cfo",
@@ -552,6 +559,10 @@
     "director",
     "facilities",
     "facilities_manager"
+  ],
+  "restoreRegisterDocuments": [
+    "admin",
+    "director"
   ],
   "revertAnyInspection": [
     "admin",

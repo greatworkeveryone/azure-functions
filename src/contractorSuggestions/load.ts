@@ -44,7 +44,7 @@ const WHO_FILTER = `(@Ids IS NULL OR c.ContractorID IN (SELECT CAST([value] AS I
 const CERTIFICATES_SQL = `SELECT d.ContractorId, d.BuildingId, d.InsuranceType, d.IssuedOn, d.ExpiresOn
   FROM dbo.RegisterDocuments d
   JOIN dbo.Contractors c ON c.ContractorID = d.ContractorId
-  WHERE d.ContractorId IS NOT NULL AND d.Kind = 'certificate' AND d.ServiceCategory = 'Insurance' AND d.ArchivedAt IS NULL
+  WHERE d.ContractorId IS NOT NULL AND d.Kind = 'certificate' AND d.ServiceCategory = 'Insurance' AND d.ArchivedAt IS NULL AND d.SupersededAt IS NULL
     AND ${WHO_FILTER}`;
 
 // A contractor is engaged on a job through a purchase order or the job's approved

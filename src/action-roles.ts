@@ -67,8 +67,9 @@ const REVIEW_APPROVERS: readonly AppRole[] = [A.ACCOUNTS_APPROVAL, A.CFO, A.DIRE
 const ADMIN_TEST_ONLY = "admin acts on test records only (beta sprint decision 4), and a screen doesn't know whether a record is one";
 
 export const ACTION_ROLES = {
-  viewDocumentation: { gate: [A.USER], routes: ["getDocumentRegister", "downloadRegisterDocument", "askLibrary"], why: "Unified metadata discovery; each source retains its own role/audience and test-data filters. User-only readers see procedures only. Ask the Library (askLibrary) answers from passages the browser chose out of the procedures this person can already read; the gateway adds its own switch and rate limit." },
-  editRegisterDocuments: { gate: VIEW_ASSETS_ROLES, routes: ["uploadRegisterDocument", "updateRegisterDocument"], why: "Record original operational documents. Metadata updates require ownership or management; tenancy scope additionally requires tenancy access." },
+  viewDocumentation: { gate: [A.USER], routes: ["getDocumentRegister", "downloadRegisterDocument", "askLibrary", "getLibrarySections"], why: "Unified metadata discovery; each source retains its own role/audience and test-data filters. User-only readers see procedures only. Ask the Library (askLibrary) answers from passages the browser chose out of the procedures this person can already read; the gateway adds its own switch and rate limit." },
+  editRegisterDocuments: { gate: VIEW_ASSETS_ROLES, routes: ["uploadRegisterDocument", "updateRegisterDocument", "replaceRegisterDocument", "withdrawRegisterDocument"], why: "Record original operational documents. Metadata updates, replacing with a newer copy and withdrawing require ownership or management; tenancy scope additionally requires tenancy access." },
+  restoreRegisterDocuments: { gate: [A.ADMIN, A.DIRECTOR], routes: ["restoreRegisterDocument"], why: "Bring a withdrawn register document back (admin and directors). A replaced document is never brought back: the newer copy is the current one." },
   viewMajorEvents: { gate: EVENT_READ_ROLES, match: "exact", routes: ["getMajorEvents", "getMajorEvent", "addMajorEventEntry", "uploadMajorEventDocument", "getMajorEventDocument", "exportMajorEventPack"], why: "Operational event coordination for operational staff; each event further restricts reads and contributions to its selected audience, always including its management authority." },
   manageOperationalEvents: { gate: [A.ADMIN, ...OPERATIONAL_EVENT_MANAGERS], match: "exact", routes: [], why: "Admin, facilities managers and directors create/edit operational event plans; only facilities managers/directors close them." },
   manageFinancialEvents: { gate: [A.ADMIN, ...FINANCIAL_EVENT_MANAGERS], match: "exact", routes: [], why: "Admin and CFO/directors create/edit financial event plans; only CFO/directors close them. No money approval authority is granted." },
@@ -299,6 +300,11 @@ export const ACTION_ROLES = {
     gate: [A.FACILITIES_APPROVAL, A.ACCOUNTS_APPROVAL],
     routes: ["saveProcedureDraft", "requestProcedureApproval"],
     why: "Write procedure drafts and ask a director to approve one (PROCEDURE_EDITOR_GATE, procedureRoles.ts).",
+  },
+  manageLibrarySections: {
+    gate: [A.ADMIN, A.FACILITIES_APPROVAL, A.ACCOUNTS_APPROVAL],
+    routes: ["saveLibrarySection", "reorderLibrarySections", "archiveLibrarySection", "mergeLibrarySections"],
+    why: "Keep the library's list of sections: add, rename, set the owner, reorder, archive (refused while procedures use it) and merge. Admin and the team managers (directors and the CFO through the hierarchy); every change is audited.",
   },
   editAgreedServices: {
     gate: AGREED_SERVICE_EDITORS,

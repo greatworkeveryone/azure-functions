@@ -12,6 +12,10 @@
 // The response carries the new updatedAt and approvalRequestCleared (true when the
 // save withdrew a pending request for approval).
 //
+// Optional `sectionId` (LB6): the library section (dbo.LibrarySections) the procedure sits in. It must be a live
+// section, else 409 (the list changed: reload and choose again). On a new slug the legacy category is set to the
+// section's name; on an existing one only SectionId moves and Category is left as it was. Omitted, nothing changes.
+//
 // An editor writes for their own team: a draft of a procedure written for another
 // team, or a new procedure for another team, is refused (403) before anything is
 // written. Director and admin write for any audience (procedureAudience.ts).
@@ -27,6 +31,7 @@ import { outsideAudienceResponse, readCallerRoles, storedAudience } from "../pro
 import { canReadProcedure } from "../procedureAudience";
 import { KNOWN_AUDIENCES, MAX_BLOCKS_BYTES, validateBlocks } from "../procedureLibrary";
 import { PROCEDURE_EDITOR_GATE } from "../procedureRoles";
+import { parseSectionId } from "../librarySections";
 
 export async function saveProcedureDraft(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const denied = await requireRole(request, PROCEDURE_EDITOR_GATE);
@@ -72,6 +77,12 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
       return { status: 400, jsonBody: { error: "updatedAt must be the date-time of the draft you were shown" } };
     }
 
+    const rawSection = body?.sectionId;
+    const sectionId = rawSection === undefined || rawSection === null ? null : parseSectionId(rawSection);
+    if (rawSection !== undefined && rawSection !== null && sectionId === null) {
+      return { status: 400, jsonBody: { error: "sectionId must be a section from the list" } };
+    }
+
     const author = userInfoFromToken(token);
 
     connection = await createRequestConnection(token);
@@ -84,15 +95,24 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
       if (policy[0]?.EndorsementAuthority !== "executive") return outsideAudienceResponse();
     }
 
+    let sectionName: string | null = null;
+    if (sectionId !== null) {
+      const section = await executeQuery(connection, "SELECT Name FROM dbo.LibrarySections WHERE SectionId=@Id AND ArchivedAt IS NULL", [{ name: "Id", type: TYPES.Int, value: sectionId }]);
+      if (!section.length) {
+        return { status: 409, jsonBody: { error: "That section is no longer in the list. Reload and choose another." } };
+      }
+      sectionName = String(section[0].Name);
+    }
+
     const rows = await executeQuery(
       connection,
       `SET XACT_ABORT ON;
        BEGIN TRANSACTION;
 
        IF NOT EXISTS (SELECT 1 FROM dbo.Procedures WHERE Slug = @Slug)
-         INSERT INTO dbo.Procedures (Slug, Category, Audience, SortOrder)
-         SELECT @Slug, @Category, @Audience,
-                ISNULL((SELECT MAX(SortOrder) FROM dbo.Procedures), 0) + 1;
+         INSERT INTO dbo.Procedures (Slug, Category, Audience, SortOrder, SectionId)
+         SELECT @Slug, ISNULL(@SectionName, @Category), @Audience,
+                ISNULL((SELECT MAX(SortOrder) FROM dbo.Procedures), 0) + 1, @SectionId;
 
        -- The draft as it stands, held until commit: its save time and whether a request is pending.
        DECLARE @PrevAt DATETIME2(0), @HadRequest BIT = 0;
@@ -120,6 +140,9 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
          SELECT @Slug, ISNULL(MAX(VersionNo), 0) + 1, @Title, @Summary, @Blocks, 'draft', @Author
          FROM dbo.ProcedureVersions WHERE Slug = @Slug;
 
+       IF @SectionId IS NOT NULL
+         UPDATE dbo.Procedures SET SectionId = @SectionId WHERE Slug = @Slug AND ISNULL(SectionId, 0) <> @SectionId;
+
        SELECT 'ok' AS Outcome, CreatedAt AS UpdatedAt, @HadRequest AS ApprovalRequestCleared
        FROM dbo.ProcedureVersions WHERE Slug = @Slug AND Status = 'draft';
 
@@ -133,6 +156,8 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
         { name: "Blocks", type: TYPES.NVarChar, value: blocksJson },
         { name: "Author", type: TYPES.NVarChar, value: author?.name ?? author?.email ?? "Unknown" },
         { name: "ExpectedAt", type: TYPES.DateTime2, value: expectedAt },
+        { name: "SectionId", type: TYPES.Int, value: sectionId },
+        { name: "SectionName", type: TYPES.NVarChar, value: sectionName },
       ],
     );
 

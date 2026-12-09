@@ -52,7 +52,7 @@ const CONTRACTORS_SQL = `SELECT c.ContractorID, c.ContractorName, c.Active, c.Su
 // Contractor insurance certificates in the Documentation register. Archived ones never.
 const CERTIFICATES_SQL = `SELECT d.DocumentId, d.ContractorId, d.BuildingId, d.Kind, d.ServiceCategory, d.InsuranceType, d.IssuedOn, d.ExpiresOn
   FROM dbo.RegisterDocuments d
- WHERE d.ArchivedAt IS NULL AND d.Kind = N'certificate' AND d.ServiceCategory = N'Insurance'
+ WHERE d.ArchivedAt IS NULL AND d.SupersededAt IS NULL AND d.Kind = N'certificate' AND d.ServiceCategory = N'Insurance'
    AND d.ContractorId IN (SELECT CAST([value] AS INT) FROM OPENJSON(@Ids))
  ORDER BY d.DocumentId`;
 

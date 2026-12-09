@@ -273,6 +273,22 @@ describe("saveProcedureDraft", () => {
     expect(update).toContain("Status = 'draft'");
   });
 
+  it("carries a live section into the save, and refuses one that is gone", async () => {
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) =>
+      /FROM dbo\.LibrarySections WHERE SectionId/.test(sql) ? [{ Name: "Keys" }] : /BEGIN TRANSACTION/.test(sql) ? [{ Outcome: "ok", UpdatedAt: new Date("2026-10-23T01:02:03Z") }] : [],
+    );
+    expect((await saveProcedureDraft(requestWithBody({ ...validDraft, sectionId: 4 }), context)).status).toBe(200);
+    const [, sql, params] = batchCall()!;
+    const byName = Object.fromEntries((params as { name: string; value: unknown }[]).map((p) => [p.name, p.value]));
+    expect(byName.SectionId).toBe(4);
+    expect(byName.SectionName).toBe("Keys");
+    expect(sql).toContain("ISNULL(@SectionName, @Category)");
+    expect(sql).toContain("UPDATE dbo.Procedures SET SectionId = @SectionId");
+    db.executeQuery.mockResolvedValue([]);
+    expect((await saveProcedureDraft(requestWithBody({ ...validDraft, sectionId: 4 }), context)).status).toBe(409);
+    expect((await saveProcedureDraft(requestWithBody({ ...validDraft, sectionId: "x" }), context)).status).toBe(400);
+  });
+
   /** Answers the save's batch (not the audience lookup before it) with `rows`. */
   const batchReturns = (rows: unknown[]): void => {
     db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (/BEGIN TRANSACTION/.test(sql) ? rows : []));

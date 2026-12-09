@@ -331,3 +331,37 @@ it("indexes only the source-authorized published version when a newer draft exis
   expect(text).not.toContain("DRAFT ONLY SECRET");
   expect(text).not.toContain("private-image.test");
 });
+
+describe("replaced and withdrawn documents", () => {
+  const registerCall = () => query.mock.calls.find(([, sql]) => sql.includes("FROM dbo.RegisterDocuments d"))!;
+  it("leaves them out of the list unless asked, and says so in the query", async () => {
+    await getDocumentRegister(req(), context);
+    const [, sql, p] = registerCall();
+    expect(sql).toContain("(@Include=1 OR (d.ArchivedAt IS NULL AND d.SupersededAt IS NULL))");
+    expect(p?.find((x) => x.name === "Include")?.value).toBe(false);
+  });
+  it("includes them on request, with replaced-by and replaces links, withdrawn only for managers", async () => {
+    roles = [AppRole.FACILITIES];
+    const row = { DocumentId: 1, TenantId: null, BuildingId: -7, Title: "Old", Kind: "certificate", ServiceCategory: "General", OwnerName: "F", Revision: 4, CreatedByOid: "other" };
+    query.mockImplementation(async (_c, sql) =>
+      sql.includes("FROM dbo.RegisterDocuments d")
+        ? [
+            { ...row, SupersededByDocumentId: 2, SupersededAt: new Date("2026-12-01"), ReplacedByTitle: "New" },
+            { ...row, DocumentId: 3, ArchivedAt: new Date("2026-12-02"), ArchivedBy: "A", ArchiveReason: "Wrong file" },
+            { ...row, DocumentId: 2, Title: "New", ReplacesJson: JSON.stringify([{ id: 1, title: "Old" }]) },
+          ]
+        : [],
+    );
+    const r = await getDocumentRegister(req({}, "?includeReplaced=true"), context);
+    const items = (r.jsonBody as { items: { sourceId: string; replacedBy: unknown; replaces: unknown[]; canEdit: boolean }[] }).items.filter((i) => ["1", "2", "3"].includes(i.sourceId));
+    expect(items.map((i) => i.sourceId)).toEqual(["1", "2"]);
+    expect(items[0]).toMatchObject({ canEdit: false, replacedBy: { id: 2, title: "New", withdrawn: false } });
+    expect(items[1].replaces).toEqual([{ id: 1, title: "Old" }]);
+  });
+  it("refuses to edit a replaced document", async () => {
+    roles = [AppRole.DIRECTOR];
+    query.mockResolvedValue([{ DocumentId: 1, TenantId: null, BuildingId: -7, Revision: 1, CreatedByOid: "other", SupersededAt: new Date() }]);
+    const r = await updateRegisterDocument(req({ documentId: 1, revision: 1, title: "T", kind: "certificate", category: "General", buildingId: -7, ownerName: "F" }), context);
+    expect(r.status).toBe(409);
+  });
+});

@@ -24,22 +24,23 @@ import {
 } from "../documentRegister";
 import { deleteBlob, downloadBlob, uploadBlob } from "../blob-storage";
 import { assertBlobName, REGISTER_DOCUMENT_SHAPE, WR_ATTACHMENTS_SHAPES } from "../blob-names";
+import { documentBytesMatchType, documentFileName, documentFileRefusal } from "../documentFile";
 import { showTestData } from "../test-data";
 import { procedureSearchText } from "../procedureSearchText";
 import { getProcedures } from "./getProcedures";
 import { checkRateLimit } from "../rateLimit";
 
 const TENANCY_ROLES = [AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.ADMIN, AppRole.DIRECTOR];
-const str = (name: string, value: unknown): SqlParam => ({ name, type: TYPES.NVarChar, value });
-const int = (name: string, value: number | null): SqlParam => ({ name, type: TYPES.Int, value });
-const iso = (value: unknown) => (value ? new Date(value as string).toISOString().slice(0, 10) : null);
-const idOf = (value: unknown) =>
+export const str = (name: string, value: unknown): SqlParam => ({ name, type: TYPES.NVarChar, value });
+export const int = (name: string, value: number | null): SqlParam => ({ name, type: TYPES.Int, value });
+export const iso = (value: unknown) => (value ? new Date(value as string).toISOString().slice(0, 10) : null);
+export const idOf = (value: unknown) =>
   typeof value === "string" && /^[1-9][0-9]{0,9}$/.test(value) && Number(value) <= 2147483647
     ? Number(value)
     : null;
 const COLS =
-  "d.ContractorId,d.InsuranceType,d.DocumentId,d.Title,d.Kind,d.ServiceCategory,d.BuildingId,d.TenantId,d.IssuedOn,d.ExpiresOn,d.ReviewDue,d.OwnerName,d.Notes,d.FileName,d.BlobName,d.ContentType,d.SizeBytes,d.Revision,d.CreatedAt,d.CreatedBy,d.CreatedByOid,d.UpdatedAt,d.ArchivedAt";
-interface State {
+  "d.ContractorId,d.InsuranceType,d.DocumentId,d.Title,d.Kind,d.ServiceCategory,d.BuildingId,d.TenantId,d.IssuedOn,d.ExpiresOn,d.ReviewDue,d.OwnerName,d.Notes,d.FileName,d.BlobName,d.ContentType,d.SizeBytes,d.Revision,d.CreatedAt,d.CreatedBy,d.CreatedByOid,d.UpdatedAt,d.ArchivedAt,d.ArchivedBy,d.ArchiveReason,d.SupersededByDocumentId,d.SupersededAt";
+export interface State {
   connection: Connection;
   roles: string[];
   caller: Caller;
@@ -69,13 +70,17 @@ interface RegisterItem {
   notes?: string;
   revision?: number;
   fileName?: string;
+  replacedBy?: { id: number; title: string; at: string | null; withdrawn: boolean } | null;
+  replaces?: { id: number; title: string }[];
+  withdrawn?: { at: string | null; by: string | null; reason: string | null } | null;
 }
 const canTenancy = (s: State) => rolesPassGate(s.roles, TENANCY_ROLES);
 const canOperational = (s: State) => rolesPassGate(s.roles, VIEW_ASSETS_ROLES);
-const canEdit = (s: State, r: SqlRow) =>
-  r.CreatedByOid === s.caller.oid ||
-  s.roles.some((role) => DOCUMENT_MANAGERS.some((allowed) => allowed === role));
-async function rowFor(s: State, id: number, lock = false) {
+const isManager = (s: State) => s.roles.some((role) => DOCUMENT_MANAGERS.some((allowed) => allowed === role));
+export const canEdit = (s: State, r: SqlRow) => r.CreatedByOid === s.caller.oid || isManager(s);
+/** The current copy: not replaced by a newer one, not withdrawn. Only a current document can be edited or replaced. */
+export const isCurrent = (r: SqlRow) => !r.ArchivedAt && !r.SupersededAt;
+export async function rowFor(s: State, id: number, lock = false) {
   const LOCK = lock ? "WITH (UPDLOCK,HOLDLOCK)" : "";
   return (
     await executeQuery(
@@ -85,12 +90,21 @@ async function rowFor(s: State, id: number, lock = false) {
     )
   )[0];
 }
-function readable(s: State, r: SqlRow) {
+/** A withdrawn document is read only by those who may manage documents, and only when asked for (`withArchived`). */
+export function readable(s: State, r: SqlRow, withArchived = false) {
   return (
     canOperational(s) &&
-    !r.ArchivedAt &&
+    (!r.ArchivedAt || (withArchived && canEdit(s, r))) &&
     (!r.TenantId || (canTenancy(s) && !r.TenantArchivedAt && (!r.TenantIsTest || s.showTest)))
   );
+}
+function replacesOf(json: unknown): { id: number; title: string }[] {
+  if (typeof json !== "string") return [];
+  try {
+    return (JSON.parse(json) as { id: number; title: string }[]).map((o) => ({ id: Number(o.id), title: String(o.title) }));
+  } catch {
+    return [];
+  }
 }
 function registerItem(s: State, r: SqlRow): RegisterItem {
   return {
@@ -111,14 +125,26 @@ function registerItem(s: State, r: SqlRow): RegisterItem {
     dateBasis: "Document expiry / review",
     ownerName: r.OwnerName,
     href: `/documentation?documentId=${r.DocumentId}`,
-    canEdit: canEdit(s, r),
+    canEdit: canEdit(s, r) && isCurrent(r),
     status: "recorded",
     notes: r.Notes,
     revision: r.Revision,
     fileName: r.FileName,
+    replacedBy: r.SupersededByDocumentId
+      ? {
+          id: Number(r.SupersededByDocumentId),
+          title: String(r.ReplacedByTitle ?? ""),
+          at: r.SupersededAt ? new Date(r.SupersededAt as string).toISOString() : null,
+          withdrawn: Boolean(r.ReplacedByArchivedAt),
+        }
+      : null,
+    replaces: replacesOf(r.ReplacesJson),
+    withdrawn: r.ArchivedAt
+      ? { at: new Date(r.ArchivedAt as string).toISOString(), by: r.ArchivedBy ?? null, reason: r.ArchiveReason ?? null }
+      : null,
   };
 }
-async function validateScope(s: State, v: RegisteredDocumentInput): Promise<string | null> {
+export async function validateScope(s: State, v: RegisteredDocumentInput): Promise<string | null> {
   if (
     v.contractorId !== null &&
     !(
@@ -153,7 +179,7 @@ async function validateScope(s: State, v: RegisteredDocumentInput): Promise<stri
   }
   return null;
 }
-function params(v: RegisteredDocumentInput): SqlParam[] {
+export function params(v: RegisteredDocumentInput): SqlParam[] {
   return [
     int("Contractor", v.contractorId),
     str("Insurance", v.insuranceType),
@@ -169,7 +195,7 @@ function params(v: RegisteredDocumentInput): SqlParam[] {
     str("Notes", v.notes),
   ];
 }
-async function audit(s: State, id: number, action: string, snapshot: unknown) {
+export async function audit(s: State, id: number, action: string, snapshot: unknown) {
   await executeQuery(
     s.connection,
     "INSERT dbo.RegisterDocumentAudit (DocumentId,Action,SnapshotJson,ActorName,ActorOid) VALUES (@Id,@Action,@Snapshot,@Name,@Oid)",
@@ -182,17 +208,15 @@ async function audit(s: State, id: number, action: string, snapshot: unknown) {
     ],
   );
 }
-type Work = (request: HttpRequest, state: State, context: InvocationContext) => Promise<HttpResponseInit>;
-async function withDocumentRegister(
+export type Work = (request: HttpRequest, state: State, context: InvocationContext) => Promise<HttpResponseInit>;
+export async function withDocumentRegister(
   request: HttpRequest,
   context: InvocationContext,
   write: boolean,
   work: Work,
+  gate: readonly AppRole[] = write ? ACTION_ROLES.editRegisterDocuments.gate : ACTION_ROLES.viewDocumentation.gate,
 ): Promise<HttpResponseInit> {
-  const auth = await authorizeWrite(
-    request,
-    write ? ACTION_ROLES.editRegisterDocuments.gate : ACTION_ROLES.viewDocumentation.gate,
-  );
+  const auth = await authorizeWrite(request, gate);
   if (!auth.ok) return auth.response;
   const roles = await rolesForRequest(request);
   const limited = checkRateLimit(`documentation:${auth.caller.oid}`, { limit: 90, windowMs: 60_000 });
@@ -227,15 +251,18 @@ export async function getDocumentRegister(
     const items: RegisterItem[] = [];
     let truncated = false;
     if (canOperational(s)) {
+      // Replaced and withdrawn documents are left out unless asked for (?includeReplaced=true).
+      const include = request.query.get("includeReplaced") === "true";
       const rows = await executeQuery(
         s.connection,
-        `SELECT TOP(2000) ${COLS},t.LegalName AS TenantName,t.IsTest AS TenantIsTest,t.ArchivedAt AS TenantArchivedAt FROM dbo.RegisterDocuments d LEFT JOIN dbo.Tenants t ON t.TenantId=d.TenantId WHERE d.ArchivedAt IS NULL AND (d.TenantId IS NULL OR (@Tenancy=1 AND t.ArchivedAt IS NULL AND (t.IsTest=0 OR @ShowTest=1))) ORDER BY d.UpdatedAt DESC`,
+        `SELECT TOP(2000) ${COLS},t.LegalName AS TenantName,t.IsTest AS TenantIsTest,t.ArchivedAt AS TenantArchivedAt,nb.Title AS ReplacedByTitle,nb.ArchivedAt AS ReplacedByArchivedAt,(SELECT o.DocumentId AS id,o.Title AS title FROM dbo.RegisterDocuments o WHERE o.SupersededByDocumentId=d.DocumentId FOR JSON PATH) AS ReplacesJson FROM dbo.RegisterDocuments d LEFT JOIN dbo.Tenants t ON t.TenantId=d.TenantId LEFT JOIN dbo.RegisterDocuments nb ON nb.DocumentId=d.SupersededByDocumentId WHERE (@Include=1 OR (d.ArchivedAt IS NULL AND d.SupersededAt IS NULL)) AND (d.TenantId IS NULL OR (@Tenancy=1 AND t.ArchivedAt IS NULL AND (t.IsTest=0 OR @ShowTest=1))) ORDER BY d.UpdatedAt DESC`,
         [
           { name: "Tenancy", type: TYPES.Bit, value: canTenancy(s) },
           { name: "ShowTest", type: TYPES.Bit, value: s.showTest },
+          { name: "Include", type: TYPES.Bit, value: include },
         ],
       );
-      items.push(...rows.filter((r) => readable(s, r)).map((r) => registerItem(s, r)));
+      items.push(...rows.filter((r) => readable(s, r, include)).map((r) => registerItem(s, r)));
       truncated ||= rows.length === 2000;
     }
     // Reuse source audience/draft rules; search only the chosen visible procedure version.
@@ -377,23 +404,13 @@ export async function uploadRegisterDocument(
     }
     const file = form.get("file") as File | null;
     if (!file || typeof file.arrayBuffer !== "function") return badRequest("File required");
-    if (!["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(file.type))
-      return { status: 415, jsonBody: { error: "Use PDF, JPEG, PNG or WebP" } };
-    if (file.size < 1 || file.size > 10 * 1024 * 1024)
-      return { status: 413, jsonBody: { error: "Use a file up to 10 MB" } };
+    const refusal = documentFileRefusal(file);
+    if (refusal) return refusal;
     const invalid = await validateScope(s, input);
     if (invalid) return badRequest(invalid);
     const bytes = Buffer.from(await file.arrayBuffer());
-    const matches =
-      file.type === "application/pdf"
-        ? bytes.subarray(0, 5).toString() === "%PDF-"
-        : file.type === "image/jpeg"
-          ? bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
-          : file.type === "image/png"
-            ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-            : bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP";
-    if (!matches) return badRequest("File contents do not match the selected type");
-    const fileName = file.name.replace(/[\x00-\x1f\x7f/\\]/g, "_").slice(0, 200) || "document";
+    if (!documentBytesMatchType(bytes, file.type)) return badRequest("File contents do not match the selected type");
+    const fileName = documentFileName(file.name);
     let blob: string | undefined;
     let committed = false;
     try {
@@ -462,6 +479,7 @@ export async function updateRegisterDocument(
         return txFail(forbiddenResponse("Only the uploader or a manager may edit document metadata"));
       if (row.Revision !== body!.revision)
         return txFail(conflict("Document changed; refresh before editing"));
+      if (!isCurrent(row)) return txFail(conflict("A replaced or withdrawn document cannot be edited"));
       try {
         input = parseDocumentInput({
           ...body,
@@ -527,7 +545,7 @@ export async function downloadRegisterDocument(
     let row: SqlRow | undefined;
     if (source === "register") {
       row = await rowFor(s, id);
-      if (!row || !readable(s, row)) return notFound("Document not found");
+      if (!row || !readable(s, row, true)) return notFound("Document not found");
       assertBlobName(row.BlobName, REGISTER_DOCUMENT_SHAPE);
     } else if (source === "tenancy") {
       if (!canTenancy(s)) return forbiddenResponse("Tenancy access required");
