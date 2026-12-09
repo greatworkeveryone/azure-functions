@@ -70,6 +70,8 @@ interface RegisterItem {
   notes?: string;
   revision?: number;
   fileName?: string;
+  sectionId?: number | null;
+  sectionName?: string | null;
   replacedBy?: { id: number; title: string; at: string | null; withdrawn: boolean } | null;
   replaces?: { id: number; title: string }[];
   withdrawn?: { at: string | null; by: string | null; reason: string | null } | null;
@@ -274,6 +276,8 @@ export async function getDocumentRegister(
           slug: string;
           category: string;
           owner?: string;
+          sectionId?: number | null;
+          sectionName?: string | null;
           versions: {
             blocks?: unknown;
             summary?: string;
@@ -297,6 +301,8 @@ export async function getDocumentRegister(
         searchText: `${v.summary ?? ""} ${procedureSearchText(v.blocks)}`,
         kind: "procedure",
         category: p.category,
+        sectionId: p.sectionId ?? null,
+        sectionName: p.sectionName ?? null,
         buildingIds: [],
         tenantId: null,
         tenantName: null,
