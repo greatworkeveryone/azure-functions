@@ -74,8 +74,9 @@ export async function requestJobInfo(request: HttpRequest, context: InvocationCo
 }
 
 // ── POST /api/replyToJobQuestion ─────────────────────────────────────────────
-// Body: { jobId, text }. The caller must have raised the job (CreatedById = the verified oid), the job
-// must be live and facilities must have asked something. Written as the caller; never a body name.
+// Body: { jobId, text }. The caller must have raised the job (CreatedById = the verified oid) and the job
+// must be live and not done. Facilities need not have asked anything: the raiser may add a note to their
+// own job at any time while it is open. Written as the caller; never a body name.
 
 export async function replyToJobQuestion(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
@@ -100,7 +101,7 @@ export async function replyToJobQuestion(request: HttpRequest, context: Invocati
     const job = await executeQuery(
       connection,
       `SELECT j.JobID,
-              (SELECT COUNT(*) FROM dbo.JobEvents q WHERE q.JobID = j.JobID AND q.EventType = N'${INFO_REQUESTED_EVENT}') AS Questions,
+              j.Status,
               (SELECT COUNT(*) FROM dbo.JobEvents r WHERE r.JobID = j.JobID AND r.EventType = N'${RAISER_REPLY_EVENT}') AS Replies
          FROM dbo.Jobs j WHERE j.JobID = @JobID AND j.CreatedById = @Oid AND j.IsArchived = 0`,
       [
@@ -109,7 +110,7 @@ export async function replyToJobQuestion(request: HttpRequest, context: Invocati
       ],
     );
     if (job.length === 0) return { status: 404, jsonBody: { error: "That job wasn't found, or isn't one you raised." } };
-    if (Number(job[0].Questions) === 0) return { status: 409, jsonBody: { error: "Facilities haven't asked anything on this job." } };
+    if (job[0].Status === "Done") return { status: 409, jsonBody: { error: "This job is done, so it can't take more notes. Raise a new job if something is still wrong." } };
     if (Number(job[0].Replies) >= REPLIES_PER_JOB) return { status: 429, jsonBody: { error: "That's a lot of replies on one job. Call facilities." } };
     await executeQuery(connection, INSERT_NOTE, [
       { name: "EventType", type: TYPES.NVarChar, value: RAISER_REPLY_EVENT },
