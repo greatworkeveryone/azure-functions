@@ -18,6 +18,7 @@ import {
 import { AppRole, extractToken, requireRole, rolesForRequest, unauthorizedResponse, errorResponse, verifiedIdentityFromRequest } from "../auth";
 import { checkRateLimit, RateLimitOpts } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
+import { poPreviewStaleEffects } from "../poPreviewStale";
 import { ACTION_ROLES } from "../action-roles";
 import { requireMoneyContext } from "../moneyGate";
 import { resolveRecipient } from "../email-recipient";
@@ -501,7 +502,8 @@ export async function upsertPurchaseOrder(
         connection,
         `SELECT PurchaseOrderID, JobID, PONumber, ContractorName,
                 EstimatedCost, CostNotToExceed, SentAt, MyobCreatedAt, CompletedAt,
-                SentBy, MyobCreatedBy, ContractorID
+                SentBy, MyobCreatedBy, ContractorID,
+                Scope, CostJustification, EmailSubject, EmailBody, PDFBlobName
            FROM PurchaseOrders WITH (UPDLOCK, HOLDLOCK) WHERE PurchaseOrderID = @Id`,
         [{ name: "Id", type: TYPES.Int, value: PurchaseOrderID }],
       );
@@ -611,6 +613,32 @@ export async function upsertPurchaseOrder(
           ...(update?.params ?? []),
         ],
       );
+
+      // P3-01: the stored PDF and default email describe the order as it was previewed. Clear them so the
+      // order has to be previewed again before it can be sent.
+      const stale = poPreviewStaleEffects(
+        {
+          contractorId: (before.ContractorID as number | null) ?? null,
+          contractorName: (before.ContractorName as string | null) ?? null,
+          costJustification: (before.CostJustification as string | null) ?? null,
+          costNotToExceed: before.CostNotToExceed as number | null,
+          emailBody: (before.EmailBody as string | null) ?? null,
+          emailSubject: (before.EmailSubject as string | null) ?? null,
+          estimatedCost: before.EstimatedCost as number | null,
+          pdfBlobName: (before.PDFBlobName as string | null) ?? null,
+          scope: (before.Scope as string | null) ?? null,
+        },
+        { contractorId: ContractorID, contractorName: ContractorName, costJustification: CostJustification, costNotToExceed: CostNotToExceed, emailBody: EmailBody, emailSubject: EmailSubject, estimatedCost: EstimatedCost, scope: Scope },
+      );
+      if (stale.clearPdf || stale.clearEmail) {
+        const cleared = [
+          ...(stale.clearPdf ? ["PDFBlobName = NULL"] : []),
+          ...(stale.clearEmail ? ["EmailSubject = NULL", "EmailBody = NULL"] : []),
+        ];
+        await executeQuery(connection, `UPDATE PurchaseOrders SET ${cleared.join(", ")} WHERE PurchaseOrderID = @Id`, [
+          { name: "Id", type: TYPES.Int, value: PurchaseOrderID },
+        ]);
+      }
 
       await executeQuery(
         connection,
