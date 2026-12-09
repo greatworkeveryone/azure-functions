@@ -111,16 +111,18 @@ export const QUEUE_PAGE = 50;
 
 const QUEUE_SQL = `SELECT TOP (${QUEUE_PAGE}) e.EmailID, e.Mailbox, e.FromAddress, e.FromName, e.Subject, e.ReceivedAt,
     CASE WHEN e.SenderAuthenticated = 1 THEN 1 ELSE 0 END AS SenderVerified,
-    s.Intent, s.Category, s.Lane, s.Urgency
+    COALESCE(s.Intent, 'other') AS Intent, s.Category, COALESCE(s.Lane, 'both') AS Lane, s.Urgency
   FROM dbo.Emails e
-  JOIN dbo.EmailRoutingSets s ON s.SetId = (SELECT MAX(SetId) FROM dbo.EmailRoutingSets WHERE EmailId = e.EmailID)
-  WHERE e.AssignedToUserId IS NULL AND s.Decision = 'queued'
+  LEFT JOIN dbo.EmailRoutingSets s ON s.SetId = (SELECT MAX(SetId) FROM dbo.EmailRoutingSets WHERE EmailId = e.EmailID)
+  WHERE e.AssignedToUserId IS NULL AND (s.Decision = 'queued' OR s.SetId IS NULL)
     AND e.Status IN ('unread', 'matched') AND e.ArchivedAt IS NULL
     AND (e.IsTest = 0 OR @ShowTest = 1)
-    AND s.Lane IN (SELECT [value] FROM OPENJSON(@Lanes))
+    AND (s.SetId IS NULL OR s.Lane IN (SELECT [value] FROM OPENJSON(@Lanes)))
   ORDER BY e.ReceivedAt`;
 
-/** Emails waiting for a manager, oldest first, with their top three suggestions. */
+/** Emails waiting for a manager, oldest first, with their top three suggestions. An email the sorter never saw
+ *  (it arrived before sorting was switched on, or sorting failed) has nobody either, so it is listed too, for every
+ *  manager, with no suggestions: the screen says "Nobody has this email yet" and this list must agree. */
 export async function loadQueue(connection: Connection, lanes: readonly Lane[], showTest: boolean): Promise<QueueItem[]> {
   const rows = await executeQuery(connection, QUEUE_SQL, [
     { name: "ShowTest", type: TYPES.Bit, value: showTest },
