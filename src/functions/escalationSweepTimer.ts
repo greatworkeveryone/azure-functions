@@ -1,6 +1,6 @@
 import { app, InvocationContext, Timer } from "@azure/functions";
 import { closeConnection, createServiceRequestConnection } from "../db";
-import { sweepMode } from "../escalation/config";
+import { sweepLiveRefusal, sweepMode } from "../escalation/config";
 import { runSweep } from "../escalation/sweep";
 import { Sentry } from "../sentry";
 import { runTimer } from "../timerRuns";
@@ -21,6 +21,8 @@ import { errorMessage } from "../errorMessage";
 //   ESCALATION_SWEEP_ENABLED=true   the sweep writes (raises, moves up, ends, emails)
 //   ESCALATION_SWEEP_DRY_RUN=true   logs, with counts, what it would raise, supersede
 //                                   or resolve, and writes nothing (wins over ENABLED)
+//   ESCALATION_SWEEP_SINCE=YYYY-MM-DD   required for ENABLED: the sweep refuses to run live
+//                                   with no floor or an unreadable one
 //   neither                         it does nothing and does not touch the database
 //   ESCALATION_SWEEP_MAX_ACTIONS    most writes in one run (default 100), so turning it on
 //                                   against a backlog is paced over several runs
@@ -30,6 +32,12 @@ export async function escalationSweepTimer(_timer: Timer, context: InvocationCon
   const mode = sweepMode();
   if (mode === "off") {
     context.log("escalationSweepTimer: off. Set ESCALATION_SWEEP_DRY_RUN=true to see what it would do, then ESCALATION_SWEEP_ENABLED=true.");
+    return;
+  }
+
+  const refusal = sweepLiveRefusal();
+  if (refusal) {
+    context.error(`escalationSweepTimer: refusing to run. ${refusal}`);
     return;
   }
 

@@ -31,18 +31,19 @@ const run = (registration?.[1] as { handler: (t: Timer, c: InvocationContext) =>
 const ctx = { error: jest.fn(), log: jest.fn(), warn: jest.fn() } as unknown as InvocationContext;
 const report = (over: Record<string, unknown> = {}) => ({ errors: [], truncated: false, ...over });
 
-const SAVED = { dry: process.env.ESCALATION_SWEEP_DRY_RUN, enabled: process.env.ESCALATION_SWEEP_ENABLED };
+const SAVED = { since: process.env.ESCALATION_SWEEP_SINCE, dry: process.env.ESCALATION_SWEEP_DRY_RUN, enabled: process.env.ESCALATION_SWEEP_ENABLED };
 
 beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.ESCALATION_SWEEP_ENABLED;
   delete process.env.ESCALATION_SWEEP_DRY_RUN;
+  delete process.env.ESCALATION_SWEEP_SINCE;
   runSweep.mockResolvedValue(report());
   db.createServiceRequestConnection.mockResolvedValue({ connection: true });
 });
 
 afterAll(() => {
-  for (const [key, value] of [["ESCALATION_SWEEP_DRY_RUN", SAVED.dry], ["ESCALATION_SWEEP_ENABLED", SAVED.enabled]] as const) {
+  for (const [key, value] of [["ESCALATION_SWEEP_SINCE", SAVED.since], ["ESCALATION_SWEEP_DRY_RUN", SAVED.dry], ["ESCALATION_SWEEP_ENABLED", SAVED.enabled]] as const) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
@@ -69,8 +70,18 @@ describe("opt-in", () => {
     expect(runSweep).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "", "last month", "2026-13-45x"])("refuses to run live without a readable floor (ESCALATION_SWEEP_SINCE=%j)", async (since) => {
+    process.env.ESCALATION_SWEEP_ENABLED = "true";
+    if (since !== undefined) process.env.ESCALATION_SWEEP_SINCE = since;
+    await run({} as Timer, ctx);
+    expect(runSweep).not.toHaveBeenCalled();
+    expect(db.createServiceRequestConnection).not.toHaveBeenCalled();
+    expect(ctx.error).toHaveBeenCalledWith(expect.stringContaining("ESCALATION_SWEEP_SINCE"));
+  });
+
   it("writes only when ESCALATION_SWEEP_ENABLED is exactly true", async () => {
     process.env.ESCALATION_SWEEP_ENABLED = "true";
+    process.env.ESCALATION_SWEEP_SINCE = "2026-12-01";
 
     await run({} as Timer, ctx);
 
@@ -115,6 +126,7 @@ describe("opt-in", () => {
 describe("running", () => {
   beforeEach(() => {
     process.env.ESCALATION_SWEEP_ENABLED = "true";
+    process.env.ESCALATION_SWEEP_SINCE = "2026-12-01";
   });
 
   it("hands the sweep a fresh service connection and the Functions logger", async () => {
