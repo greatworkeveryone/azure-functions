@@ -46,7 +46,7 @@ export const FINDING_COPY: Record<FindingCode, FindingCopy> = {
   sender_homoglyph: { advice: PHONE, title: "The sender's address is made to look like one we know." },
   sender_hidden_characters: { advice: PHONE, title: "The sender's name or address has hidden characters in it." },
   sender_idn: { advice: "Check you know this sender.", title: "The sender's address uses unusual letters." },
-  sender_ip_literal: { advice: "Do not act on it.", title: "The sender's address is a number, not a website name." },
+  sender_ip_literal: { advice: "Check it another way before you act on it.", title: "The sender's address is a number, not a website name." },
   sender_lookalike: { advice: PHONE, title: "The sender's address is very close to one we know, but not the same." },
   ai_instructions: { advice: "Read it carefully. Nothing here has been acted on.", title: "It contains instructions aimed at an AI." },
   ai_instructions_strong: { advice: "Treat this as hostile. Nothing here has been acted on.", title: "It contains instructions aimed at an AI, to hide itself or to send out information." },
@@ -61,5 +61,5 @@ export const FINDING_COPY: Record<FindingCode, FindingCopy> = {
 export const LEVEL_HEADLINE: Record<RiskLevel, string> = {
   caution: "Check this one before you act on it",
   clear: "No warning signs found",
-  danger: "Do not act on this email until you have checked it",
+  danger: "This email looks unsafe. Check it another way before you act on it",
 };

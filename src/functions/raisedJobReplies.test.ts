@@ -35,7 +35,7 @@ beforeEach(() => {
 });
 
 describe("replyToJobQuestion", () => {
-  const own = (Questions = 1, Replies = 0) => routeQueries(db.executeQuery, [{ match: /FROM dbo\.Jobs j WHERE j\.JobID = @JobID AND j\.CreatedById = @Oid/, rows: [{ JobID: 41, Questions, Replies }] }]);
+  const own = (Replies = 0, Status = "In progress") => routeQueries(db.executeQuery, [{ match: /FROM dbo\.Jobs j WHERE j\.JobID = @JobID AND j\.CreatedById = @Oid/, rows: [{ JobID: 41, Replies, Status }] }]);
 
   it("stores the reply as the verified caller on a job they raised, with the type and name from the server", async () => {
     own();
@@ -52,9 +52,21 @@ describe("replyToJobQuestion", () => {
     expect(callsMatching(db.executeQuery, INSERT)).toHaveLength(0);
   });
 
-  it("refuses when nobody asked anything, an empty or over-long reply, and a bad job id", async () => {
-    own(0);
-    expect((await reply({ jobId: 41, text: "hi" })).status).toBe(409);
+  it("lets the raiser add a note to their own open job with no question asked", async () => {
+    own();
+    const res = await reply({ jobId: 41, text: "It is worse now" });
+    expect(res.status).toBe(200);
+    expect(paramsOf(callsMatching(db.executeQuery, INSERT)[0]).EventType).toBe("raiser_reply");
+  });
+
+  it("refuses a note on a job that is done, writing nothing", async () => {
+    own(0, "Done");
+    const res = await reply({ jobId: 41, text: "hi" });
+    expect(res.status).toBe(409);
+    expect(callsMatching(db.executeQuery, INSERT)).toHaveLength(0);
+  });
+
+  it("refuses an empty or over-long reply and a bad job id", async () => {
     own();
     expect((await reply({ jobId: 41, text: "   " })).status).toBe(400);
     expect((await reply({ jobId: 41, text: "x".repeat(2001) })).status).toBe(400);
@@ -63,7 +75,7 @@ describe("replyToJobQuestion", () => {
   });
 
   it("stops at 20 replies on one job", async () => {
-    own(1, 20);
+    own(20);
     expect((await reply({ jobId: 41, text: "hi" })).status).toBe(429);
   });
 

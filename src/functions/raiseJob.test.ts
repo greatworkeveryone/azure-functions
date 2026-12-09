@@ -122,7 +122,8 @@ describe("raiseJob", () => {
       withCount(30);
       const res = await send({ buildingId: 3, title: "x" });
       expect(res.status).toBe(429);
-      expect(res.jsonBody.error).toBe("You've raised a lot of jobs today. If something is urgent, call facilities.");
+      expect(res.jsonBody.error).toBe("You have raised 30 jobs with this form in the last 24 hours, which is the most it allows.");
+      expect(res.jsonBody.code).toBe("job_entry_limit");
       expect(callsMatching(db.executeQuery, INSERT_JOB)).toHaveLength(0);
       expect(db.beginTransaction).not.toHaveBeenCalled();
     });

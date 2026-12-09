@@ -1010,6 +1010,57 @@ async function applySortOrder(
   }
 }
 
+/**
+ * Correct why an inspection is being done while it is still a draft (the route has already refused anything
+ * else). Validated like create; a routine inspection carries no label or event. The before and after go to the
+ * decision ledger in this transaction, so the change is in the inspection's history with who made it.
+ */
+async function applyReasonChange(
+  connection: any,
+  inspectionId: number,
+  patch: Record<string, unknown>,
+  loadLedgerActor: (conn: any) => Promise<LedgerActor>,
+): Promise<void> {
+  const next = parseInspectionReason({ EventLabel: patch.eventLabel, MajorEventId: patch.majorEventId, Reason: patch.reason });
+  if ("error" in next) throw new Error(next.error);
+  if (next.majorEventId !== null) {
+    const found = await executeQuery(connection, `SELECT EventId FROM dbo.MajorEvents WHERE EventId = @EventId`, [
+      { name: "EventId", type: TYPES.Int, value: next.majorEventId },
+    ]);
+    if (found.length === 0) throw new Error("That event isn't in Floorplan.");
+  }
+  const stored = await executeQuery(
+    connection,
+    `SELECT Reason, EventLabel, MajorEventId, BuildingId FROM dbo.Inspections WHERE Id = @InspectionId`,
+    [{ name: "InspectionId", type: TYPES.Int, value: inspectionId }],
+  );
+  if (stored.length === 0) return;
+  const before = {
+    eventLabel: (stored[0].EventLabel as string | null) ?? null,
+    majorEventId: (stored[0].MajorEventId as number | null) ?? null,
+    reason: stored[0].Reason as string,
+  };
+  if (before.reason === next.reason && before.eventLabel === next.eventLabel && before.majorEventId === next.majorEventId) return;
+  await executeQuery(
+    connection,
+    `UPDATE dbo.Inspections SET Reason = @Reason, EventLabel = @EventLabel, MajorEventId = @MajorEventId WHERE Id = @InspectionId`,
+    [
+      { name: "Reason",        type: TYPES.VarChar,  value: next.reason },
+      { name: "EventLabel",    type: TYPES.NVarChar, value: next.eventLabel },
+      { name: "MajorEventId",  type: TYPES.Int,      value: next.majorEventId },
+      { name: "InspectionId",  type: TYPES.Int,      value: inspectionId },
+    ],
+  );
+  await record(connection, {
+    action: "inspection.reason_changed",
+    actor: await loadLedgerActor(connection),
+    after: { eventLabel: next.eventLabel, majorEventId: next.majorEventId, reason: next.reason },
+    before,
+    buildingId: (stored[0].BuildingId as number | null) ?? null,
+    subject: { id: inspectionId, type: "inspection" },
+  });
+}
+
 async function applyOne(
   connection: any,
   inspectionId: number,
@@ -1019,31 +1070,38 @@ async function applyOne(
 ): Promise<void> {
   switch (op?.type) {
     case "updateInspection": {
-      // Only the title is patchable at inspection level. An explicit
-      // `title: null` (or an empty/whitespace-only string) clears it;
-      // Title is NVARCHAR(200) per m034.
-      const rawTitle = op.patch?.title;
-      if (rawTitle !== null && typeof rawTitle !== "string") {
-        throw new Error("updateInspection requires patch.title as a string or null");
+      // Patchable at inspection level: the title, and the reason it is being done (routine or after an
+      // event, with what happened and the event it links to). Only the keys sent are changed. An explicit
+      // `title: null` (or an empty/whitespace-only string) clears the title; Title is NVARCHAR(200) per m034.
+      const patch = op.patch ?? {};
+      const hasTitle = "title" in patch;
+      const hasReason = "reason" in patch;
+      if (!hasTitle && !hasReason) throw new Error("updateInspection requires patch.title as a string or null");
+      if (hasTitle) {
+        const rawTitle = patch.title;
+        if (rawTitle !== null && typeof rawTitle !== "string") {
+          throw new Error("updateInspection requires patch.title as a string or null");
+        }
+        const title = typeof rawTitle === "string" ? rawTitle.trim() : null;
+        if (title !== null && title.length > 200) {
+          throw new Error("updateInspection: title exceeds 200 characters");
+        }
+        if (hasTextBase(op.baseTitle)) {
+          const stored = await executeQuery(connection, `SELECT Title FROM dbo.Inspections WHERE Id = @InspectionId`, [
+            { name: "InspectionId", type: TYPES.Int, value: inspectionId },
+          ]);
+          if (stored.length > 0) assertNoTextConflict(op.baseTitle, stored[0].Title, title);
+        }
+        await executeQuery(
+          connection,
+          `UPDATE dbo.Inspections SET Title = @Title WHERE Id = @InspectionId`,
+          [
+            { name: "Title",        type: TYPES.NVarChar, value: title || null },
+            { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+          ],
+        );
       }
-      const title = typeof rawTitle === "string" ? rawTitle.trim() : null;
-      if (title !== null && title.length > 200) {
-        throw new Error("updateInspection: title exceeds 200 characters");
-      }
-      if (hasTextBase(op.baseTitle)) {
-        const stored = await executeQuery(connection, `SELECT Title FROM dbo.Inspections WHERE Id = @InspectionId`, [
-          { name: "InspectionId", type: TYPES.Int, value: inspectionId },
-        ]);
-        if (stored.length > 0) assertNoTextConflict(op.baseTitle, stored[0].Title, title);
-      }
-      await executeQuery(
-        connection,
-        `UPDATE dbo.Inspections SET Title = @Title WHERE Id = @InspectionId`,
-        [
-          { name: "Title",        type: TYPES.NVarChar, value: title || null },
-          { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
-        ],
-      );
+      if (hasReason) await applyReasonChange(connection, inspectionId, patch, loadLedgerActor);
       return;
     }
     case "addLevel": {

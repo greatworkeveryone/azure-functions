@@ -76,7 +76,7 @@ describe("hand-entry limit on the Job Board create", () => {
     const res = (await create()) as { headers?: Record<string, string>; jsonBody: any; status: number };
     expect(res.status).toBe(429);
     expect(res.jsonBody).toEqual({ code: "job_entry_limit", error: JOB_ENTRY_LIMIT_MESSAGE });
-    expect(res.jsonBody.error).toBe("That's a lot of jobs for one day. If something has happened, start an inspection marked After an event and raise the jobs from it.");
+    expect(res.jsonBody.error).toBe("You have reached the limit of 40 jobs entered by hand in 24 hours. Jobs created from an inspection do not count.");
     expect(res.headers?.["Retry-After"]).toBeDefined();
     expect(callsMatching(db.executeQuery, INSERT_JOB)).toHaveLength(0);
     expect(db.beginTransaction).not.toHaveBeenCalled();

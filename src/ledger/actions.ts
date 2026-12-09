@@ -162,6 +162,9 @@ export const LEDGER_ACTIONS = {
   // level (or the level's name) and every point's text with its photo records
   // (id, blobName, fileName), because the delete cascades to all of them.
   "inspection.room_removed": { exception: false, reasonRequired: false, subjects: ["inspection"] },
+  // The reason an inspection is being done (routine or after an event) corrected while it is still a draft.
+  // `before` / `after` hold the reason, what happened and the linked event.
+  "inspection.reason_changed": { exception: false, reasonRequired: false, subjects: ["inspection"] },
   "inspection.level_removed": { exception: false, reasonRequired: false, subjects: ["inspection"] },
 
   // B2 (review 2026-10-30): a completed inspection is reopened (exception: it unlocks a signed-off record),

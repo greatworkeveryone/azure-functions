@@ -9,14 +9,13 @@ import { beginTransaction, closeConnection, commitTransaction, createRequestConn
 import { moneyLinksOfJob } from "../money-record-files";
 import { checkRateLimit } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
-import { RAISE_DAILY_CAP } from "../jobEntryLimits";
+import { JOB_ENTRY_LIMIT_CODE, RAISE_DAILY_CAP, RAISE_LIMIT_MESSAGE } from "../jobEntryLimits";
 import { insertRaisedEvent, NEEDS_INFO_SQL, RAISER_STAGE_LABEL, raiserNotes, raiserStage, raiserTimeline, resolveFacilitiesOwner } from "../raisedJobs";
 import { showTestParam } from "../test-data";
 
 const RAISE_RATE_LIMIT = { limit: 20, windowMs: 60 * 60_000 };
 /** The durable cap (STAGING-NOTES U3 follow-up): jobs one person raised with the short form in the last 24 hours. */
 export { RAISE_DAILY_CAP };
-const DAILY_CAP_MESSAGE = "You've raised a lot of jobs today. If something is urgent, call facilities.";
 const RAISED_LAST_DAY_SQL = `SELECT COUNT(*) AS Raised FROM dbo.Jobs c
  WHERE c.CreatedById = @Oid AND c.CreatedAt >= DATEADD(HOUR, -24, SYSUTCDATETIME())
    AND EXISTS (SELECT 1 FROM dbo.JobEvents rs WHERE rs.JobID = c.JobID AND rs.EventType = N'raised_by_staff')`;
@@ -57,7 +56,7 @@ export async function raiseJob(request: HttpRequest, context: InvocationContext)
     connection = await createRequestConnection(token);
     // Only the short form is capped; facilities and admin creating jobs on the Job Board never come through here.
     const recent = await executeQuery(connection, RAISED_LAST_DAY_SQL, [{ name: "Oid", type: TYPES.NVarChar, value: identity.oid }]);
-    if (Number(recent[0]?.Raised ?? 0) >= RAISE_DAILY_CAP) return tooManyRequests(60 * 60_000, DAILY_CAP_MESSAGE);
+    if (Number(recent[0]?.Raised ?? 0) >= RAISE_DAILY_CAP) return { headers: { "Retry-After": String(60 * 60) }, jsonBody: { code: JOB_ENTRY_LIMIT_CODE, error: RAISE_LIMIT_MESSAGE }, status: 429 };
     const building = await executeQuery(connection, "SELECT BuildingID FROM dbo.Buildings WHERE BuildingID = @Id", [{ name: "Id", type: TYPES.Int, value: buildingId }]);
     if (building.length === 0) return { status: 404, jsonBody: { error: "That building is not in Floorplan." } };
 
