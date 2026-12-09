@@ -22,38 +22,11 @@ jest.mock("../auth", () => ({
 require("./staffReports");
 const handlers = new Map(jest.mocked(app.http).mock.calls.map((call) => [call[0], call[1].handler!]));
 const ctx = { error: jest.fn(), log: jest.fn() } as unknown as InvocationContext;
-const post = (body: unknown) =>
-  handlers.get("createStaffReport")!(new HttpRequest({ method: "POST", url: "http://localhost/api/x", headers: { "Content-Type": "application/json" }, body: { string: JSON.stringify(body) } }), ctx);
 const query = jest.mocked(executeQuery);
 
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(rollbackTransaction).mockResolvedValue(undefined);
-});
-
-describe("createStaffReport", () => {
-  it("files the report under the verified identity, not one in the body", async () => {
-    query.mockResolvedValueOnce([{ BuildingID: 4, BuildingName: "Alpha House" }]).mockResolvedValueOnce([{ NextId: 1_900_000_000 }]).mockResolvedValueOnce([]);
-    const res = await post({ buildingId: 4, details: "Leak", oid: "forged-oid", reportedByOid: "forged-oid" });
-    expect(res!.status).toBe(200);
-    const insert = query.mock.calls.find(([, sql]) => sql.includes("INSERT INTO dbo.WorkRequests"))!;
-    const param = (name: string) => insert[2]?.find((p) => p.name === name)?.value;
-    expect(param("Oid")).toBe("una-oid");
-    expect(param("Name")).toBe("Una User");
-    expect(param("Id")).toBe(1_900_000_000);
-    expect(insert[1]).toMatch(/N'staff'/);
-  });
-
-  it("writes nothing when the building does not exist", async () => {
-    query.mockResolvedValueOnce([]);
-    expect((await post({ buildingId: 999, details: "Leak" }))!.status).toBe(404);
-    expect(query.mock.calls.some(([, sql]) => sql.includes("INSERT"))).toBe(false);
-  });
-
-  it("refuses an empty description", async () => {
-    expect((await post({ buildingId: 4, details: " " }))!.status).toBe(400);
-    expect(query).not.toHaveBeenCalled();
-  });
 });
 
 describe("getMyStaffReports", () => {

@@ -64,6 +64,7 @@ import { ADMIN_KIND, JOB_KINDS } from "../jobKinds";
 import { JOB_PRIORITIES } from "../jobPriorities";
 import { showTestParam, testFlagForCreate } from "../test-data";
 import { errorMessage } from "../errorMessage";
+import { insertRaisedEvent, isFacilitiesSide, resolveFacilitiesOwner } from "../raisedJobs";
 import { JOB_STALE_CODE, JOB_STALE_MESSAGE, jobVersionVerdict } from "../jobVersion";
 
 // Who may edit, read and archive jobs is in the who-can-do-what table
@@ -82,6 +83,7 @@ const JOB_COLUMNS = `
   AwaitingRole,
   PreBlockStatus, PreBlockAwaitingRole,
   AcknowledgedAt, AcknowledgedBy, EscalatedAt, StatusSince,
+  CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.JobEvents rb WHERE rb.JobID = Jobs.JobID AND rb.EventType = N'raised_by_staff') THEN 1 ELSE 0 END AS BIT) AS RaisedByStaff,
   ExpectedProgressUpdate, CompletionDate,
   ApprovedQuoteID, ApprovedBy, ApprovedAt,
   IsOnchargeable, OnchargeAmount, OnchargeNotes,
@@ -717,6 +719,21 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
         : null;
     if (defects?.response) return defects.response;
 
+    // U3: a job made by someone outside facilities (accounts, a director, the CFO) goes to the facilities
+    // person for the building and waits for them to acknowledge it, as the short form's jobs do. Facilities
+    // and admin are untouched: nothing here runs for them. An Admin / Accounts job is its author's own.
+    let raisedByOutsider = false;
+    if (JobID === undefined && fields.Kind !== ADMIN_KIND && !isFacilitiesSide(await rolesForRequest(request))) {
+      raisedByOutsider = true;
+      if (fields.AssignedToUserID == null) {
+        const owner = await resolveFacilitiesOwner(connection, fields.BuildingID as number, todayInDarwin());
+        if (owner) {
+          fields.AssignedTo = owner.name;
+          fields.AssignedToUserID = owner.userId;
+        }
+      }
+    }
+
     const params: SqlParam[] = [];
     for (const [k, v] of Object.entries(fields)) {
       params.push({ name: k, type: COLUMN_TYPES[k as JobColumn], value: v ?? null });
@@ -771,6 +788,10 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
           insertParams,
         );
         newJobId = inserted[0].JobID as number;
+
+        if (raisedByOutsider) {
+          await insertRaisedEvent(connection, { assigneeName: (fields.AssignedTo as string | null | undefined) ?? null, jobId: newJobId, raisedBy: identity.name });
+        }
 
         if (defects?.override) {
           await recordDefectsOverride(connection, request, {

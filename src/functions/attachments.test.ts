@@ -231,3 +231,29 @@ describe("attachToQuote (SEC-23)", () => {
     expect(db.executeQuery).not.toHaveBeenCalled();
   });
 });
+
+describe("uploadAttachment by someone with only the baseline role (U3)", () => {
+  const uploadAttachment = registered("uploadAttachment");
+  const upload = (jobId: string): HttpRequest => {
+    const form = new FormData();
+    form.set("file", new File([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0])], "lobby.jpg", { type: "image/jpeg" }));
+    form.set("jobId", jobId);
+    return { headers: { get: () => null }, formData: async () => form, query: new URLSearchParams() } as unknown as HttpRequest;
+  };
+
+  it("is refused for a job someone else raised, and stores nothing", async () => {
+    auth.rolesForRequest.mockResolvedValue(["user"]);
+    auth.verifiedIdentityFromRequest.mockResolvedValue({ email: "u@rp", name: "Una", oid: "oid-una" });
+    db.executeQuery.mockResolvedValue([]);
+    const res = await uploadAttachment(upload("12"), ctx);
+    expect(res.status).toBe(403);
+    expect(sqlCalls().some((sql) => /INSERT INTO Attachments/.test(sql))).toBe(false);
+    expect(sqlCalls()[0]).toMatch(/CreatedById = @Oid/);
+  });
+
+  it("does not look at ownership for facilities", async () => {
+    auth.rolesForRequest.mockResolvedValue(["facilities"]);
+    await uploadAttachment(upload("12"), ctx);
+    expect(sqlCalls().some((sql) => /CreatedById = @Oid/.test(sql))).toBe(false);
+  });
+});

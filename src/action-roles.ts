@@ -571,10 +571,10 @@ export const ACTION_ROLES = {
     routes: ["postWorkflowSignals"],
     why: "Opt-in bounded request-outcome telemetry for the verified caller; no input content or record identifiers.",
   },
-  reportProblem: {
+  raiseJob: {
     gate: [A.USER],
-    routes: ["createStaffReport", "getMyStaffReports"],
-    why: "Report a problem (decision D4): any signed-in member of staff files one problem against a building, which lands in Job intake marked as staff-reported, and reads where their own reports have got to. The reporter is the verified token, never the body.",
+    routes: ["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports"],
+    why: "Raise a job (STAGING-NOTES U3, replacing Report a problem): any signed-in member of staff files one with the short form, which goes to the facilities person for the building to acknowledge, and reads only the jobs they raised, with progress, photos and no money. Their old reports stay readable. The raiser is the verified token, never the body. This is separate from editJobs: it gives no read or edit of anyone else's job.",
   },
   viewUsageAnalytics: {
     gate: [A.ADMIN, A.DIRECTOR],

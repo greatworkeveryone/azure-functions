@@ -119,6 +119,15 @@ async function handleUploadAttachment(request: HttpRequest, context: InvocationC
     // test job's file stays in Floorplan; a work request with no job yet is not
     // a flagged record.
     connection = await createRequestConnection(token);
+    // A baseline-role member of staff (anyone can raise a job: U3) adds files only to a job they raised.
+    // Every other role keeps the reach it had.
+    if (jobId !== null && (await rolesForRequest(request)).every((role) => role === AppRole.USER)) {
+      const own = await executeQuery(connection, "SELECT 1 AS Hit FROM dbo.Jobs WHERE JobID = @JobID AND CreatedById = @Oid", [
+        { name: "JobID", type: TYPES.Int, value: jobId },
+        { name: "Oid", type: TYPES.NVarChar, value: callerOid },
+      ]);
+      if (own.length === 0) return forbiddenResponse("You can add files only to jobs you raised.");
+    }
     const egress: EgressSubject = jobId !== null ? { isTest: await readIsTest(connection, "job", jobId) } : NOT_A_RECORD;
 
     // Blob path uses the strongest scope we have: prefer job-scoped, fall back
