@@ -2127,7 +2127,7 @@ export async function mergeInspections(
       // between this check and the merge below.
       const sourceRows = await executeQuery(
         connection,
-        `SELECT Id, BuildingId, Status, CreatedById, ArchivedAt FROM dbo.Inspections WITH (UPDLOCK, HOLDLOCK) WHERE Id IN (${placeholders})`,
+        `SELECT Id, BuildingId, Status, CreatedById, ArchivedAt, Reason, EventLabel, MajorEventId FROM dbo.Inspections WITH (UPDLOCK, HOLDLOCK) WHERE Id IN (${placeholders})`,
         params,
       );
       if (sourceRows.length !== sourceIds.length) {
@@ -2162,12 +2162,17 @@ export async function mergeInspections(
       }
       const buildingId = sourceRows[0].BuildingId as number;
       // Create the merged inspection
+      const afterEvent = sourceRows.find((row) => row.Reason === "post_event");
       const inserted = await executeQuery(
         connection,
-        `INSERT INTO dbo.Inspections (BuildingId, Title, CreatedById, CreatedByName)
+        `INSERT INTO dbo.Inspections (BuildingId, Title, CreatedById, CreatedByName, Reason, EventLabel, MajorEventId)
          OUTPUT INSERTED.Id
-         VALUES (@BuildingId, @Title, @CreatedById, @CreatedByName)`,
+         VALUES (@BuildingId, @Title, @CreatedById, @CreatedByName, @Reason, @EventLabel, @MajorEventId)`,
         [
+          // The merged inspection is "after an event" when any source was, keeping that source's label and event.
+          { name: "Reason",        type: TYPES.VarChar,  value: afterEvent ? "post_event" : "routine" },
+          { name: "EventLabel",    type: TYPES.NVarChar, value: (afterEvent?.EventLabel as string | null | undefined) ?? null },
+          { name: "MajorEventId",  type: TYPES.Int,      value: (afterEvent?.MajorEventId as number | null | undefined) ?? null },
           { name: "BuildingId",    type: TYPES.Int,      value: buildingId },
           { name: "Title",         type: TYPES.NVarChar, value: title ?? null },
           { name: "CreatedById",   type: TYPES.NVarChar, value: caller.id },
