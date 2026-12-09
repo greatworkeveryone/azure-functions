@@ -297,6 +297,15 @@
     "facilities",
     "facilities_manager"
   ],
+  "linkMoneyFiles": [
+    "accounts",
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director",
+    "facilities",
+    "facilities_manager"
+  ],
   "manageAbsenceCover": [
     "accounts_manager",
     "cfo",
