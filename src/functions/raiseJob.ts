@@ -9,10 +9,16 @@ import { beginTransaction, closeConnection, commitTransaction, createRequestConn
 import { moneyLinksOfJob } from "../money-record-files";
 import { checkRateLimit } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
-import { insertRaisedEvent, RAISER_STAGE_LABEL, raiserStage, raiserTimeline, resolveFacilitiesOwner } from "../raisedJobs";
+import { insertRaisedEvent, NEEDS_INFO_SQL, RAISER_STAGE_LABEL, raiserNotes, raiserStage, raiserTimeline, resolveFacilitiesOwner } from "../raisedJobs";
 import { showTestParam } from "../test-data";
 
 const RAISE_RATE_LIMIT = { limit: 20, windowMs: 60 * 60_000 };
+/** The durable cap (STAGING-NOTES U3 follow-up): jobs one person raised with the short form in the last 24 hours. */
+export const RAISE_DAILY_CAP = 30;
+const DAILY_CAP_MESSAGE = "You've raised a lot of jobs today. If something is urgent, call facilities.";
+const RAISED_LAST_DAY_SQL = `SELECT COUNT(*) AS Raised FROM dbo.Jobs c
+ WHERE c.CreatedById = @Oid AND c.CreatedAt >= DATEADD(HOUR, -24, SYSUTCDATETIME())
+   AND EXISTS (SELECT 1 FROM dbo.JobEvents rs WHERE rs.JobID = c.JobID AND rs.EventType = N'raised_by_staff')`;
 const TITLE_MAX = 200;
 const DESCRIPTION_MAX = 4000;
 
@@ -48,6 +54,9 @@ export async function raiseJob(request: HttpRequest, context: InvocationContext)
   let connection;
   try {
     connection = await createRequestConnection(token);
+    // Only the short form is capped; facilities and admin creating jobs on the Job Board never come through here.
+    const recent = await executeQuery(connection, RAISED_LAST_DAY_SQL, [{ name: "Oid", type: TYPES.NVarChar, value: identity.oid }]);
+    if (Number(recent[0]?.Raised ?? 0) >= RAISE_DAILY_CAP) return tooManyRequests(60 * 60_000, DAILY_CAP_MESSAGE);
     const building = await executeQuery(connection, "SELECT BuildingID FROM dbo.Buildings WHERE BuildingID = @Id", [{ name: "Id", type: TYPES.Int, value: buildingId }]);
     if (building.length === 0) return { status: 404, jsonBody: { error: "That building is not in Floorplan." } };
 
@@ -93,7 +102,7 @@ export async function raiseJob(request: HttpRequest, context: InvocationContext)
 // that backs a money record. The caller is the verified token; there is no way to ask for someone else's.
 
 const LIST_SQL = `SELECT TOP 200 j.JobID, j.Title, j.Description, j.BuildingID, b.BuildingName, j.Status, j.Priority, j.AssignedTo,
-       j.AcknowledgedAt, j.CompletionDate, j.CreatedAt, j.CreatedBy, j.StatusSince
+       j.AcknowledgedAt, j.CompletionDate, j.CreatedAt, j.CreatedBy, j.StatusSince, ${NEEDS_INFO_SQL} AS NeedsInfo
   FROM dbo.Jobs j LEFT JOIN dbo.Buildings b ON b.BuildingID = j.BuildingID
  WHERE j.CreatedById = @Oid AND j.IsArchived = 0 AND (j.IsTest = 0 OR @ShowTest = 1)`;
 
@@ -104,7 +113,7 @@ const isOwnJobBlob = (name: unknown, jobId: number): boolean =>
 const iso = (value: unknown): string | null => (value instanceof Date ? value.toISOString() : null);
 
 function present(row: Record<string, unknown>) {
-  const stage = raiserStage({ acknowledgedAt: row.AcknowledgedAt, status: row.Status });
+  const stage = raiserStage({ acknowledgedAt: row.AcknowledgedAt, needsInfo: row.NeedsInfo === 1 || row.NeedsInfo === true, status: row.Status });
   return {
     acknowledgedAt: iso(row.AcknowledgedAt),
     assignedTo: (row.AssignedTo as string | null) ?? null,
@@ -167,6 +176,12 @@ export async function getMyJob(request: HttpRequest, context: InvocationContext)
       `SELECT EventType, NewStatus, CreatedAt, CreatedBy FROM dbo.JobEvents WHERE JobID = @JobID AND (EventType = N'acknowledged' OR NewStatus IS NOT NULL) ORDER BY CreatedAt ASC, JobEventID ASC`,
       [{ name: "JobID", type: TYPES.Int, value: jobId }],
     );
+    // Only the two note types addressed across the counter, by name: facilities' other notes are never read here.
+    const notes = await executeQuery(
+      connection,
+      `SELECT JobEventID, EventType, [Text], CreatedAt, CreatedBy FROM dbo.JobEvents WHERE JobID = @JobID AND EventType IN (N'info_requested', N'raiser_reply') ORDER BY CreatedAt ASC, JobEventID ASC`,
+      [{ name: "JobID", type: TYPES.Int, value: jobId }],
+    );
     const files = await executeQuery(
       connection,
       `SELECT Id, BlobName, OriginalName FROM dbo.Attachments WHERE JobID = @JobID AND ContentType LIKE N'image/%' ORDER BY UploadedAt ASC`,
@@ -176,7 +191,7 @@ export async function getMyJob(request: HttpRequest, context: InvocationContext)
     const photos = files
       .filter((file) => !money.has(file.Id as number) && isOwnJobBlob(file.BlobName, jobId))
       .map((file) => ({ id: file.Id as number, name: (file.OriginalName as string | null) ?? "Photo", url: generateReadSasUrl(file.BlobName as string) }));
-    return { status: 200, jsonBody: { job: { ...present(rows[0]), photos, timeline: raiserTimeline({ at: rows[0].CreatedAt, by: rows[0].CreatedBy }, events) } } };
+    return { status: 200, jsonBody: { job: { ...present(rows[0]), notes: raiserNotes(notes), photos, timeline: raiserTimeline({ at: rows[0].CreatedAt, by: rows[0].CreatedBy }, events) } } };
   } catch (error) {
     context.error("getMyJob failed:", (error as Error).message);
     return { status: 500, jsonBody: { error: "Couldn't load that job." } };

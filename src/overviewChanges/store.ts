@@ -55,7 +55,7 @@ export function scrubText(eventType: string | null, text: string | null): string
 const iso = (v: unknown): string | null => (v instanceof Date ? v.toISOString() : typeof v === "string" ? v : null);
 
 const OWN_SCOPE = "(j.AssignedToUserID = @UserID OR j.CreatedById = @Oid)";
-const RAISED_SCOPE = "j.CreatedById = @Oid AND (e.EventType = N'acknowledged' OR e.NewStatus = N'Done')";
+const RAISED_SCOPE = "j.CreatedById = @Oid AND (e.EventType IN (N'acknowledged', N'info_requested') OR e.NewStatus = N'Done')";
 
 type Visit = { UserID: number; LookedAt: Date | null; DisplayName: string };
 
@@ -134,7 +134,7 @@ export async function readChanges(
         JobID: r.JobID as number,
         CreatedAt: at,
         CreatedBy: (r.CreatedBy as string | null) ?? null,
-        Text: raiserView ? (type === "acknowledged" ? "Acknowledged by facilities" : "Marked done") : scrubText(type, (r.Text as string | null) ?? null),
+        Text: raiserView ? (type === "acknowledged" ? "Acknowledged by facilities" : type === "info_requested" ? "Facilities need more information" : "Marked done") : scrubText(type, (r.Text as string | null) ?? null),
         NewStatus: (r.NewStatus as string | null) ?? null,
         ExpectedProgressDate: iso(r.ExpectedProgressDate),
         IsStalled: r.IsStalled == null ? null : Boolean(r.IsStalled),
