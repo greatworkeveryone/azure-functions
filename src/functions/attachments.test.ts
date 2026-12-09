@@ -236,10 +236,11 @@ describe("attachToQuote (SEC-23)", () => {
 
 describe("uploadAttachment by someone with only the baseline role (U3)", () => {
   const uploadAttachment = registered("uploadAttachment");
-  const upload = (jobId: string): HttpRequest => {
+  const upload = (jobId: string, workRequestId?: string): HttpRequest => {
     const form = new FormData();
     form.set("file", new File([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0])], "lobby.jpg", { type: "image/jpeg" }));
     form.set("jobId", jobId);
+    if (workRequestId) form.set("workRequestId", workRequestId);
     return { headers: { get: () => null }, formData: async () => form, query: new URLSearchParams() } as unknown as HttpRequest;
   };
 
@@ -262,6 +263,17 @@ describe("uploadAttachment by someone with only the baseline role (U3)", () => {
     const res = await uploadAttachment({ headers: { get: () => null }, formData: async () => form, query: new URLSearchParams() } as unknown as HttpRequest, ctx);
     expect(res.status).toBe(403);
     expect(sqlCalls().some((sql) => /INSERT INTO Attachments/.test(sql))).toBe(false);
+  });
+
+  it("drops a work request id sent beside a job the baseline user raised, so nothing is pushed to myBuildings", async () => {
+    auth.rolesForRequest.mockResolvedValue(["user"]);
+    auth.verifiedIdentityFromRequest.mockResolvedValue({ email: "u@rp", name: "Una", oid: "oid-una" });
+    (jest.requireMock("../blob-storage") as { uploadBlob: jest.Mock }).uploadBlob.mockResolvedValue({ blobName: "attachments/jobs/12/x.jpg" });
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (/CreatedById = @Oid/.test(sql) ? [{ Hit: 1 }] : [{ Id: 1 }]));
+    await uploadAttachment(upload("12", "99"), ctx);
+    const insert = db.executeQuery.mock.calls.find((c: unknown[]) => /INSERT INTO Attachments/.test(String(c[1])));
+    expect(insert).toBeDefined();
+    expect((insert![2] as { name: string; value: unknown }[]).find((p) => p.name === "WorkRequestID")?.value).toBeNull();
   });
 
   it("does not look at ownership for facilities", async () => {

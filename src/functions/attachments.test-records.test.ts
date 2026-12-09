@@ -12,6 +12,7 @@ jest.mock("../auth", () => ({
   ...jest.requireActual("../auth"),
   extractToken: jest.fn().mockReturnValue("tok"),
   requireRole: jest.fn().mockResolvedValue(null),
+  rolesForRequest: jest.fn().mockResolvedValue(["facilities"]),
   verifiedIdentityFromRequest: jest.fn().mockResolvedValue({ email: "f@rp", name: "Fay", oid: "fay-oid" }),
 }));
 jest.mock("../blob-storage", () => ({

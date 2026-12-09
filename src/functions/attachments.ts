@@ -91,7 +91,7 @@ async function handleUploadAttachment(request: HttpRequest, context: InvocationC
     }
 
     const jobId = jobIdRaw ? parseInt(jobIdRaw.toString(), 10) : null;
-    const workRequestId = workRequestIdRaw ? parseInt(workRequestIdRaw.toString(), 10) : null;
+    let workRequestId = workRequestIdRaw ? parseInt(workRequestIdRaw.toString(), 10) : null;
     if (jobId !== null && !Number.isFinite(jobId)) {
       return { status: 400, jsonBody: { error: "'jobId' must be a number" } };
     }
@@ -122,8 +122,9 @@ async function handleUploadAttachment(request: HttpRequest, context: InvocationC
     // A baseline-role member of staff (anyone can raise a job: U3) adds files only to a job they raised.
     // Every other role keeps the reach it had.
     if ((await rolesForRequest(request)).every((role) => role === AppRole.USER)) {
-      // A work request is not theirs to add to (it would also be pushed to myBuildings): a job they raised is the only target.
-      if (jobId === null || workRequestId !== null) return forbiddenResponse("You can add files only to jobs you raised.");
+      // A work request is not theirs to add to: a job they raised is the only target.
+      if (jobId === null) return forbiddenResponse("You can add files only to jobs you raised.");
+      workRequestId = null; // and never linked to, or pushed to myBuildings for, a work request
       const own = await executeQuery(connection, "SELECT 1 AS Hit FROM dbo.Jobs WHERE JobID = @JobID AND CreatedById = @Oid", [
         { name: "JobID", type: TYPES.Int, value: jobId },
         { name: "Oid", type: TYPES.NVarChar, value: callerOid },
