@@ -71,7 +71,7 @@ describe("getEmailScreenings", () => {
     const body = (await getEmailScreenings(get("1,2,2,x,-4"), ctx)).jsonBody as { enabled: boolean; screenings: Record<string, any>[] };
     expect(body.enabled).toBe(true);
     const [first, second] = body.screenings;
-    expect(first).toMatchObject({ emailId: 1, headline: expect.stringContaining("Do not act"), level: "danger", override: { actorName: "Mo", reason: "Phoned the contractor" } });
+    expect(first).toMatchObject({ emailId: 1, headline: expect.stringContaining("looks unsafe"), level: "danger", override: { actorName: "Mo", reason: "Phoned the contractor" } });
     expect(first.reasons[0]).toMatchObject({ code: "link_text_mismatch", detail: "shows a.com but goes to b.com", title: "A link shows one website but goes to another." });
     expect(second).toMatchObject({ emailId: 2, headline: "No warning signs found", level: "clear", override: null });
     expect(JSON.parse((db.executeQuery.mock.calls.find((c) => /FROM dbo\.EmailScreenings s/.test(String(c[1])))![2] as { value: string }[])[0].value)).toEqual([1, 2]);
