@@ -581,7 +581,7 @@ describe("raised job identity and bounds", () => {
     expect(fitJobDescription("y".repeat(4000), 7)).toBe("y".repeat(4000));
     const cut = fitJobDescription("y".repeat(5000), 7);
     expect(cut.length).toBe(4000);
-    expect(cut).toContain("1000 more");
+    expect(cut).toContain("[Cut: 1060 more characters");
   });
 
   it("fits a by-mode title to the 200 a job title holds", async () => {
