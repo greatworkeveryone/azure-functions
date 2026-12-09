@@ -64,6 +64,7 @@ import { ADMIN_KIND, JOB_KINDS } from "../jobKinds";
 import { JOB_PRIORITIES } from "../jobPriorities";
 import { showTestParam, testFlagForCreate } from "../test-data";
 import { errorMessage } from "../errorMessage";
+import { JOB_STALE_CODE, JOB_STALE_MESSAGE, jobVersionVerdict } from "../jobVersion";
 
 // Who may edit, read and archive jobs is in the who-can-do-what table
 // (action-roles.ts: editJobs, viewJobs, archiveAnyJob). Plain "facilities"
@@ -148,7 +149,7 @@ const JOB_WRITE_COLUMNS = [
 
 type JobColumn = (typeof JOB_WRITE_COLUMNS)[number];
 
-type UpsertJobBody = { JobID?: number } & Partial<Record<JobColumn, unknown>>;
+type UpsertJobBody = { ExpectedLastModified?: unknown; JobID?: number } & Partial<Record<JobColumn, unknown>>;
 interface ArchiveJobBody { JobID: number; Reason?: unknown }
 interface UnarchiveJobBody { JobID: number }
 interface AddJobEventBody {
@@ -841,7 +842,7 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
         // so those diff/event blocks were removed.
         const previousRows = await executeQuery(
           connection,
-          `SELECT Status, AssignedTo, Kind, IsContract, IsInternal, Priority, AssignedToUserID,
+          `SELECT Status, AssignedTo, Kind, IsContract, IsInternal, Priority, AssignedToUserID, LastModifiedDate,
                   CASE WHEN EXISTS (SELECT 1 FROM Quotes q WHERE q.JobID = Jobs.JobID)
                          OR EXISTS (SELECT 1 FROM PurchaseOrders p WHERE p.JobID = Jobs.JobID)
                          OR EXISTS (SELECT 1 FROM JobInvoices i WHERE i.JobID = Jobs.JobID) THEN 1 ELSE 0 END AS HasMoneyRecords
@@ -850,6 +851,20 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
         );
         const previous = previousRows[0]; // may be undefined — the UPDATE 0-row check below handles "Job not found".
         previousPriority = previous?.Priority ?? null;
+
+        // Rule 6: an edit form carries the LastModifiedDate it loaded; a job someone else saved since is refused.
+        // A request with none is an older client (frontend and backend deploy separately): accepted, and logged.
+        const versionVerdict = previous ? jobVersionVerdict(body.ExpectedLastModified, previous.LastModifiedDate) : "match";
+        if (versionVerdict === "invalid") {
+          await rollbackTransaction(connection).catch(() => {});
+          return { status: 400, jsonBody: { error: "ExpectedLastModified must be the job's last-modified timestamp" } };
+        }
+        if (versionVerdict === "stale") {
+          await rollbackTransaction(connection).catch(() => {});
+          context.log(`upsertJob: stale save refused for job ${JobID}`);
+          return { status: 409, jsonBody: { code: JOB_STALE_CODE, error: JOB_STALE_MESSAGE } };
+        }
+        if (versionVerdict === "absent") context.log(`upsertJob: save of job ${JobID} without a version accepted (old client)`);
 
         // Admin / Accounts jobs keep their kind and stay in-house (plan D2). No job
         // becomes one, because only a manager may skip the money path (N4) and
