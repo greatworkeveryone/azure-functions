@@ -1,3 +1,4 @@
+import { readAuthResults } from "../emailScreening/authResults";
 import { headerFactLines, headerFactsEnabled, withHeaderFacts } from "./headerFacts";
 
 const ON = { EMAIL_SCREENING_HEADERS: "true" } as NodeJS.ProcessEnv;
@@ -46,10 +47,56 @@ describe("withHeaderFacts", () => {
     expect(withHeaderFacts(null, [])).toBeNull();
   });
 
-  it("appends after the authentication lines and stays within 2000 characters, cutting the head not the facts", () => {
-    const out = withHeaderFacts("A".repeat(1990), ["X-Floorplan-Transport-TLS: yes"]) ?? "";
-    expect(out.length).toBeLessThanOrEqual(2000);
-    expect(out.endsWith("\nX-Floorplan-Transport-TLS: yes")).toBe(true);
+  it("appends after the authentication lines and stays within 2000 characters, dropping the facts rather than the summary", () => {
+    const summary = "A".repeat(1990);
+    const out = withHeaderFacts(summary, ["X-Floorplan-Transport-TLS: yes"]) ?? "";
+    expect(out).toBe(summary);
+    expect(withHeaderFacts("a", ["X-Floorplan-Transport-TLS: yes"])).toBe("a\nX-Floorplan-Transport-TLS: yes");
     expect(withHeaderFacts(null, ["x: y"])).toBe("x: y");
+  });
+
+  it("never shortens the summary and keeps the extras to about 400 characters, whole lines only", () => {
+    const summary = `Authentication-Results: spf=fail; dkim=fail; dmarc=fail action=oreject header.from=x.example\n${"B".repeat(1200)}`;
+    const lines = ["X-Floorplan-Reply-To: " + "r".repeat(250), "X-Floorplan-DKIM-Domains: " + "d".repeat(250), "X-Floorplan-Received-SPF: pass", "X-Floorplan-Transport-TLS: yes"];
+    const out = withHeaderFacts(summary, lines) ?? "";
+    expect(out.startsWith(`${summary}\n`)).toBe(true);
+    expect(out.length - summary.length).toBeLessThanOrEqual(401);
+    expect(out.length).toBeLessThanOrEqual(2000);
+    expect(out).not.toContain("d".repeat(250));
+    expect(out).toContain("X-Floorplan-Received-SPF: pass");
+  });
+});
+
+describe("forged DKIM-Signature headers", () => {
+  const dmarcFail = "Authentication-Results: spf=fail smtp.mailfrom=x.example; dkim=fail; dmarc=fail action=oreject header.from=x.example";
+  const forged = [
+    h("DKIM-Signature", `v=1; d=${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}.example; s=x`),
+    h("DKIM-Signature", `v=1; d=${"z".repeat(5000)}; s=x`),
+    h("DKIM-Signature", "v=1; d=bad_domain.example; s=x"),
+    h("DKIM-Signature", "v=1; d=ok.example; s=x"),
+    ...Array.from({ length: 200 }, (_, i) => h("DKIM-Signature", `v=1; d=pad${i}.example.com; s=x`)),
+  ];
+
+  it("drops over-long and invalid domains and caps how many it keeps", () => {
+    const [line] = headerFactLines(forged, ON);
+    expect(line).toMatch(/^X-Floorplan-DKIM-Domains: /);
+    expect(line.length).toBeLessThanOrEqual(330);
+    expect(line).not.toContain("zzzz");
+    expect(line).not.toContain("bad_domain");
+    expect(line).toContain("ok.example");
+  });
+
+  it("leaves a DMARC fail reading as a DMARC fail in the stored column", () => {
+    const stored = withHeaderFacts(dmarcFail, headerFactLines([h("Reply-To", "a@x.example"), ...forged, h("Received", "from a by b with ESMTPS")], ON)) ?? "";
+    expect(stored.split("\n")[0]).toBe(dmarcFail);
+    expect(stored.length).toBeLessThanOrEqual(2000);
+    expect(readAuthResults(stored).dmarc).toBe("fail");
+  });
+
+  it("keeps the whole summary even when it fills the column", () => {
+    const long = `${dmarcFail}\n${"C".repeat(1900 - dmarcFail.length)}`;
+    const stored = withHeaderFacts(long, headerFactLines(forged, ON)) ?? "";
+    expect(stored.startsWith(long)).toBe(true);
+    expect(readAuthResults(stored).dmarc).toBe("fail");
   });
 });

@@ -20,6 +20,13 @@ const SUMMARY_MAX = 2000;
 const ADDRESS_MAX = 320;
 const MAX_REPLY_TO = 5;
 const MAX_DKIM_DOMAINS = 5;
+const MAX_DKIM_HEADERS = 20;
+const DOMAIN_MAX = 253;
+const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** Each fact line is built from whole items up to this length. */
+const LINE_MAX = 300;
+/** All the extra lines together, newlines included. They are what is dropped when the column is short. */
+const EXTRAS_MAX = 400;
 
 export function headerFactsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.EMAIL_SCREENING_HEADERS === "true";
@@ -31,18 +38,37 @@ const named = (headers: readonly MessageHeader[], name: string): string[] =>
 // Printable ASCII only: these lines are data and are read back by a parser, never shown raw.
 const clean = (text: string): string => text.replace(/[^\x20-\x7e]/g, "").replace(/\s+/g, " ").trim();
 
+/** Whole items joined by `sep` while the line stays within LINE_MAX; an item that does not fit is dropped. */
+function fit(prefix: string, items: readonly string[], sep: string): string | null {
+  let line = prefix;
+  let count = 0;
+  for (const item of items) {
+    const next = count === 0 ? `${line}${item}` : `${line}${sep}${item}`;
+    if (next.length > LINE_MAX) continue;
+    line = next;
+    count += 1;
+  }
+  return count > 0 ? line : null;
+}
+
 function replyToLine(headers: readonly MessageHeader[]): string | null {
   const found = named(headers, "reply-to").flatMap((value) => value.match(/[^\s<>",;()]+@[^\s<>",;()]+/g) ?? []);
   const addresses = [...new Set(found.map((a) => clean(a).toLowerCase().slice(0, ADDRESS_MAX)))].slice(0, MAX_REPLY_TO);
-  return addresses.length > 0 ? `${HEADER_FACT_PREFIXES.replyTo}${addresses.join(", ")}` : null;
+  return fit(HEADER_FACT_PREFIXES.replyTo, addresses, ", ");
+}
+
+/** A hostname as DNS allows it: at most 253 characters, letters, digits and hyphens in labels of 1 to 63. Anything else is not a domain. */
+function validDomain(value: string): boolean {
+  return value.length > 0 && value.length <= DOMAIN_MAX && value.split(".").every((label) => LABEL_RE.test(label));
 }
 
 function dkimLine(headers: readonly MessageHeader[]): string | null {
   const domains = named(headers, "dkim-signature")
-    .map((value) => /(?:^|;)\s*d=([a-z0-9.-]+)/i.exec(value)?.[1]?.toLowerCase() ?? "")
-    .filter((d) => d !== "");
+    .slice(0, MAX_DKIM_HEADERS)
+    .map((value) => /(?:^|;)\s*d=([^;\s]{1,300})/i.exec(value)?.[1]?.toLowerCase().replace(/\.$/, "") ?? "")
+    .filter(validDomain);
   const unique = [...new Set(domains)].slice(0, MAX_DKIM_DOMAINS);
-  return unique.length > 0 ? `${HEADER_FACT_PREFIXES.dkimDomains}${unique.join(" ")}` : null;
+  return fit(HEADER_FACT_PREFIXES.dkimDomains, unique, " ");
 }
 
 function spfLine(headers: readonly MessageHeader[]): string | null {
@@ -67,11 +93,22 @@ export function headerFactLines(headers: readonly MessageHeader[], env: NodeJS.P
   return [replyToLine(headers), dkimLine(headers), spfLine(headers), tlsLine(headers)].filter((line): line is string => line !== null);
 }
 
-/** The authentication summary with the extra lines after it, still at most 2000 characters. The extra lines are never cut mid-line. */
+/**
+ * The authentication summary with the extra lines after it, at most 2000 characters. The summary is never
+ * shortened to make room: the extras are what get dropped, whole lines only, and never more than 400
+ * characters of them, so what a sender writes in its headers cannot push the verdict out.
+ */
 export function withHeaderFacts(summary: string | null, lines: readonly string[]): string | null {
   if (lines.length === 0) return summary;
-  const tail = lines.join("\n");
-  const room = SUMMARY_MAX - tail.length - 1;
-  const head = summary === null ? "" : room > 0 ? summary.slice(0, room) : "";
-  return head === "" ? tail.slice(0, SUMMARY_MAX) : `${head}\n${tail}`;
+  const head = summary === null ? "" : summary.slice(0, SUMMARY_MAX);
+  const kept: string[] = [];
+  let extras = 0;
+  for (const line of lines) {
+    const cost = line.length + (kept.length > 0 || head !== "" ? 1 : 0);
+    if (extras + cost > EXTRAS_MAX || head.length + extras + cost > SUMMARY_MAX) continue;
+    kept.push(line);
+    extras += cost;
+  }
+  if (kept.length === 0) return summary === null ? null : head;
+  return head === "" ? kept.join("\n") : `${head}\n${kept.join("\n")}`;
 }
