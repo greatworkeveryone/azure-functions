@@ -21,6 +21,8 @@ import { errorMessage } from "../errorMessage";
 //   ABSENCE_COVER_DRY_RUN=true     writes `suggested` rows only and moves nothing (wins over ENABLED)
 //   neither                        does nothing and does not touch the database
 //   ABSENCE_COVER_MAX_ACTIONS      ledger rows per run, most urgent first (default 50)
+//   Live runs also tell a person's manager, once, when their leave ended 2+ business days ago and they have
+//   not signed in (cover is still in place; migration 218, notes/m2). Never in the dry run.
 //   ABSENCE_INACTIVITY_DAYS        business days with no sign-in that count as away (default 3)
 // Turn the dry run on first and read the counts: the first live run moves everything already
 // overdue on a person who is away. runTimer records each run's counts in dbo.TimerRuns (migration 128);
@@ -61,6 +63,8 @@ export async function absenceCoverTimer(_timer: Timer, context: InvocationContex
       notStranded: report.notStranded,
       raced: report.raced,
       stayed: report.stayed,
+      stillOut: report.stillOut,
+      stillOutNoticed: report.stillOutNoticed,
       suggested: report.suggested,
       wouldMove: report.wouldMove,
     };

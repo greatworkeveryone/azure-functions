@@ -51,7 +51,7 @@ describe("resolveCover: the order", () => {
   });
 
   it("uses a delegate whose dates cover today, not one for other dates", () => {
-    expect(found(resolveCover(item(), absent(), context({ delegates: [delegate({ toDate: "2026-10-25" })] }))).source).toBe("team_manager");
+    expect(found(resolveCover(item(), absent(), context({ delegates: [delegate({ toDate: "2026-10-16" })] }))).source).toBe("team_manager");
     expect(found(resolveCover(item(), absent(), context({ delegates: [delegate({ fromDate: "2026-10-27" })] }))).source).toBe("team_manager");
   });
 

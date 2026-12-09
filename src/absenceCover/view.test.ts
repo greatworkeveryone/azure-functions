@@ -25,6 +25,40 @@ beforeEach(() => {
   store.latestActionsByItem.mockResolvedValue(new Map());
 });
 
+describe("loadAbsences: back means leave ended and signed in since (notes/m2)", () => {
+  const ended = { leaves: [{ approvedOn: "2026-10-01", endDate: "2026-10-23", hours: 38, kind: "annual_leave", requestId: 11, startDate: "2026-10-19", userId: 1 }] };
+
+  it("keeps them out of the timer's absent list but counts them away for new work, so cover keeps receiving", async () => {
+    load.loadCoverState.mockResolvedValue(state({ ...ended, lastSeenOn: new Map([[1, "2026-10-21"]]) }));
+    const result = await loadAbsences(conn, { accessLoggingOn: true, inactivityDays: 3, now: NOW });
+    expect(result.absent).toEqual([]);
+    expect(result.stillOut.map((person) => person.userId)).toEqual([1]);
+    expect(result.context.absentIds.has(1)).toBe(true);
+  });
+
+  it("is over once they sign in after the end date: nothing is away, they can be a cover again", async () => {
+    load.loadCoverState.mockResolvedValue(state({ ...ended, lastSeenOn: new Map([[1, "2026-10-26"]]) }));
+    const result = await loadAbsences(conn, { accessLoggingOn: true, inactivityDays: 3, now: NOW });
+    expect(result.stillOut).toEqual([]);
+    expect(result.context.absentIds.has(1)).toBe(false);
+  });
+
+  it("falls back to the leave end date when sign-ins cannot be trusted", async () => {
+    load.loadCoverState.mockResolvedValue(state({ ...ended, accessLogNewestOn: null }));
+    const result = await loadAbsences(conn, { accessLoggingOn: false, inactivityDays: 3, now: NOW });
+    expect(result.stillOut).toEqual([]);
+    expect(result.signInTracking).toBe(false);
+  });
+
+  it("never plans a move for someone not back yet: the cover keeps what it received, nothing moves back", async () => {
+    load.loadCoverState.mockResolvedValue(state({ ...ended, lastSeenOn: new Map([[1, "2026-10-21"], [2, "2026-10-26"]]) }));
+    inventory.loadInventory.mockResolvedValue([item()]);
+    const live = await loadLiveView(conn, { accessLoggingOn: true, inactivityDays: 3, now: NOW });
+    expect(live.stillOut).toHaveLength(1);
+    expect(live.plan.entries).toEqual([]);
+  });
+});
+
 describe("loadAbsences", () => {
   it("says who is away today, from the leave and the sign-in log, and who therefore cannot be a cover", async () => {
     const result = await loadAbsences(conn, { accessLoggingOn: true, inactivityDays: 3, now: NOW });

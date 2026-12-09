@@ -17,6 +17,7 @@ import { todayInDarwin } from "../darwinDate";
 import { holidaysFromEnv, isBusinessDay } from "../escalation/businessTime";
 import { MAX_INACTIVE_SHARE, type CoverMode } from "./config";
 import { applyCoverAction } from "./moves/apply";
+import { sendStillOutNotices } from "./stillOutNotice";
 import type { PlanEntry } from "./plan";
 import { loadLiveView } from "./view";
 import { errorMessage } from "../errorMessage";
@@ -48,12 +49,16 @@ export interface RunReport {
   notStranded: number;
   raced: number;
   stayed: number;
+  /** Leave ended, not signed in since (rule 3 of notes/m2): counted as away for new work, never moved by this timer. */
+  stillOut: number;
+  /** One-time notices to a manager that cover is still in place (rule 4): sent this run. */
+  stillOutNoticed: number;
   suggested: number;
   wouldMove: number;
 }
 
 const EMPTY: Omit<RunReport, "businessDay" | "dryRun"> = {
-  aborted: null, absent: 0, alreadyHandled: 0, deferred: 0, errors: [], escalated: 0, inactivityAvailable: false, items: 0, moved: 0, notStranded: 0, raced: 0, stayed: 0, suggested: 0, wouldMove: 0,
+  aborted: null, absent: 0, alreadyHandled: 0, deferred: 0, errors: [], escalated: 0, inactivityAvailable: false, items: 0, moved: 0, notStranded: 0, raced: 0, stayed: 0, stillOut: 0, stillOutNoticed: 0, suggested: 0, wouldMove: 0,
 };
 
 const message = (error: unknown): string => (errorMessage(error));
@@ -88,6 +93,7 @@ export async function runAbsenceCover(options: RunOptions): Promise<RunReport> {
   report.alreadyHandled = plan.alreadyHandled;
   report.notStranded = plan.notStranded;
   report.stayed = plan.stayed;
+  report.stillOut = view.stillOut.length;
 
   const inactive = view.absent.filter((person) => person.kind === "inactive").length;
   const active = view.context.directory.length;
@@ -133,6 +139,15 @@ export async function runAbsenceCover(options: RunOptions): Promise<RunReport> {
     } catch (error) {
       report.errors.push({ item: `${entry.item.type}:${entry.item.id}`, message: message(error) });
       options.onError?.(error, entry);
+    }
+  }
+  // Rule 4: one notice to the manager of each person still out after two business days. Live runs only; once each.
+  if (mode === "live") {
+    try {
+      const notices = await sendStillOutNotices(connection, { context: view.context, links: view.state.links, max: options.maxActions, stillOut: view.stillOut });
+      report.stillOutNoticed = notices.sent;
+    } catch (error) {
+      report.errors.push({ item: "still_out_notice", message: message(error) });
     }
   }
   log(`absenceCover: ${mode}; ${report.absent} away, ${report.items} items, ${report.moved} moved, ${report.escalated} escalated, ${report.suggested} suggested, ${report.wouldMove} would move, ${report.deferred} deferred`);

@@ -95,6 +95,9 @@ function excludedUserIds(row: EscalationRow): Set<number> {
   const excluded = new Set<number>();
   const named = row.context?.excludeUserIds;
   if (Array.isArray(named)) for (const id of named) if (typeof id === "number") excluded.add(id);
+  // People at a role level who were away when it was sent: their level's others (or their cover) are told instead.
+  const away = row.context?.awayUserIds;
+  if (Array.isArray(away)) for (const id of away) if (typeof id === "number") excluded.add(id);
   const ladder = ladderOf(row.context);
   if (ladder === null) {
     if (row.raisedByUserId !== null) excluded.add(row.raisedByUserId);

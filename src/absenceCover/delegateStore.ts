@@ -39,11 +39,15 @@ export function toDelegateRow(raw: SqlRow): DelegateRow {
   };
 }
 
-/** Nominations in force on a Darwin date: the engine's cover choice reads these. */
+/**
+ * Nominations in force on a Darwin date, and those that ended in the last 45 days: the cover choice reads these,
+ * and keeps an ended one for the same absence (leave extended after the fact must not reshuffle who covers).
+ * resolveCover.delegateApplies decides which still count.
+ */
 export async function listDelegatesOn(connection: Connection, date: string): Promise<DelegateRow[]> {
   const rows = await executeQuery(
     connection,
-    `SELECT ${COLUMNS} ${FROM} WHERE d.ArchivedAt IS NULL AND d.FromDate <= @Date AND d.ToDate >= @Date`,
+    `SELECT ${COLUMNS} ${FROM} WHERE d.ArchivedAt IS NULL AND d.FromDate <= @Date AND d.ToDate >= DATEADD(day, -45, @Date)`,
     [{ name: "Date", type: TYPES.Date, value: new Date(`${date}T00:00:00Z`) }],
   );
   return rows.map(toDelegateRow);

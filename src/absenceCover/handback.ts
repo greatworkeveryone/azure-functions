@@ -100,7 +100,8 @@ async function stillWithCover(connection: Connection, rows: readonly CoverAction
 
 export async function buildHandback(connection: Connection, caller: CoverCaller): Promise<HandbackDto> {
   const absences = await loadAbsences(connection);
-  const returned = !absences.absent.some((person) => person.userId === caller.userId);
+  // Back means the leave has ended AND they have signed in since (absence.ts hasReturned): until then the summary waits.
+  const returned = !absences.absent.some((person) => person.userId === caller.userId) && !absences.stillOut.some((person) => person.userId === caller.userId);
   const recent = await listRecentActions(connection, HANDBACK_DAYS);
   const takenBack = new Set(recent.filter((row) => row.action === "taken_back" && row.relatedActionId !== null).map((row) => row.relatedActionId as number));
   const mine = recent.filter((row) => row.fromUserId === caller.userId && (row.action === "reassigned" || row.action === "escalated") && !row.dryRun && !takenBack.has(row.coverActionId));

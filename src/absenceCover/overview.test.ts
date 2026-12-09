@@ -34,6 +34,7 @@ function view(items: CoverItem[], over: { absent?: ReturnType<typeof absent>[]; 
     items,
     plan: planCover({ absent: away, context: ctx, items, latest: new Map() }),
     state: { directory: DIRECTORY } as LiveView["state"],
+    stillOut: [],
     today: TODAY,
   };
 }

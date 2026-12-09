@@ -16,6 +16,7 @@ describe("raiseCoverNotice", () => {
     expect(engine.raiseWithin).toHaveBeenCalledWith(conn, {
       actor: { kind: "system", name: "Floorplan (cover while away)" },
       context: { deepLink: "/jobs?jobId=12" },
+      coverAtSend: false,
       policyKey: "cover.moved",
       skipConditionCheck: true,
       subjectId: "901",

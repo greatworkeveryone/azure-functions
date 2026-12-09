@@ -7,6 +7,7 @@ import { getLeaveRequests } from "./getLeaveRequests";
 import { createLeaveRequest } from "./createLeaveRequest";
 import { saveStaffReporting } from "./saveStaffReporting";
 import { concludeApproval, raiseApproval } from "../escalation/approvals/raise";
+import { coverForSend, type CoverRedirect } from "../absenceCover/sendCover";
 jest.mock("@azure/functions", () => ({
   ...jest.requireActual("@azure/functions"),
   app: { http: jest.fn() },
@@ -23,6 +24,10 @@ jest.mock("../auth", () => ({
 jest.mock("../escalation/approvals/raise", () => ({
   concludeApproval: jest.fn().mockResolvedValue(1),
   raiseApproval: jest.fn().mockResolvedValue(null),
+}));
+jest.mock("../absenceCover/sendCover", () => ({
+  ...jest.requireActual("../absenceCover/sendCover"),
+  coverForSend: jest.fn().mockResolvedValue({ redirects: [], userIds: [] }),
 }));
 jest.mock("../rateLimit", () => ({ checkRateLimit: () => ({ allowed: true }) }));
 jest.mock("../peopleWorkflow", () => ({ loadPeople: jest.fn(), peopleAudit: jest.fn() }));
@@ -250,4 +255,69 @@ it("ends the approvers' escalation with the decision, carrying the reason a decl
     expect.anything(),
     expect.objectContaining({ code: "declined", note: "Short staffed that week", policyKeys: ["leave.decision"], subjectId: "9", subjectType: "leave_request" }),
   );
+});
+
+// notes/m2: the owner's scenario end to end, on the leave handlers.
+describe("an approver who is away, back tomorrow", () => {
+  const redirect: CoverRedirect = { coverLine: "Covering for Manager, away until 10/12.", fromName: "Manager", fromUserId: 2, notBackYet: false, source: "team_manager", toName: "Other manager", toUserId: 3, until: "2026-12-10" };
+
+  it("tells the requester plainly, in the response, who the request goes to instead", async () => {
+    actor = "staff";
+    query.mockImplementation(async (_c, sql) => (sql.startsWith("INSERT dbo.LeaveRequests") ? [{ RequestId: 12 }] : []));
+    jest.mocked(raiseApproval).mockResolvedValueOnce({ context: { coverRedirects: [redirect] }, notificationState: "sent" } as never);
+
+    const response = await createLeaveRequest(req({ kind: "annual_leave", startDate: "2026-12-14", endDate: "2026-12-14", hours: 8 }), context);
+
+    expect(response.jsonBody).toMatchObject({ coverNotices: ["Manager is away until 10/12/2026. This goes to Other manager instead."], notified: true });
+    const sent = jest.mocked(raiseApproval).mock.calls[0][1];
+    expect(sent.userTargets).toEqual([2]);
+    // The cover must be someone the leave rules accept as approver, never the requester.
+    const person = (name: string, role: string, userId: number) => ({ email: null, name, role, userId });
+    expect(sent.coverEligible?.(person("Other manager", "facilities_manager", 3))).toBe(true);
+    expect(sent.coverEligible?.(person("CFO", "cfo", 4))).toBe(true);
+    expect(sent.coverEligible?.(person("Accounts manager", "accounts_manager", 6))).toBe(false);
+    expect(sent.coverEligible?.(person("Staff", "facilities", 1))).toBe(false);
+  });
+
+  it("still tells the requester who will decide it when the chase is switched off", async () => {
+    actor = "staff";
+    query.mockImplementation(async (_c, sql) => (sql.startsWith("INSERT dbo.LeaveRequests") ? [{ RequestId: 13 }] : []));
+    jest.mocked(coverForSend).mockResolvedValueOnce({ redirects: [redirect], userIds: [3] });
+
+    const response = await createLeaveRequest(req({ kind: "annual_leave", startDate: "2026-12-15", endDate: "2026-12-15", hours: 8 }), context);
+
+    expect(response.jsonBody).toMatchObject({ coverNotices: ["Manager is away until 10/12/2026. This goes to Other manager instead."], notified: false });
+    expect(jest.mocked(coverForSend).mock.calls[0][1]).toEqual([2]);
+    expect(jest.mocked(coverForSend).mock.calls[0][2]).toMatchObject({ senderUserId: 1, type: "leave_approval" });
+  });
+
+  it("lets the cover decide it, and nobody else who is not a named approver", async () => {
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [redirect], userIds: [3] });
+    actor = "other";
+    expect((await decideLeaveRequest(req(), context)).status).toBe(200);
+    // The CFO is a possible approver by the leave rules but is not this request's cover.
+    jest.clearAllMocks();
+    actor = "cfo";
+    roles = [AppRole.CFO];
+    load.mockResolvedValue({ staff, links: [{ userId: 1, managerId: 2 }], revision: 2, updatedBy: "CFO", updatedAt: null });
+    query.mockResolvedValue([{ RequestId: 9, UserId: 1, Status: "pending", Revision: 1 }]);
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [redirect], userIds: [3] });
+    expect((await decideLeaveRequest(req(), context)).status).toBe(403);
+  });
+
+  it("refuses a cover who is not someone the leave rules accept, before asking who covers", async () => {
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [redirect], userIds: [1] });
+    actor = "staff";
+    roles = [AppRole.USER];
+    expect((await decideLeaveRequest(req(), context)).status).toBe(403);
+    expect(coverForSend).not.toHaveBeenCalled();
+  });
+
+  it("never lets a requester approve their own leave, whoever covers", async () => {
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [{ ...redirect, toUserId: 1 }], userIds: [1] });
+    actor = "staff";
+    query.mockResolvedValue([{ RequestId: 9, UserId: 1, Status: "pending", Revision: 1 }]);
+    expect((await decideLeaveRequest(req(), context)).status).toBe(403);
+    expect(audit).not.toHaveBeenCalled();
+  });
 });

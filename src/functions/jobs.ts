@@ -1,3 +1,4 @@
+import { coverForSend, senderNotices, type CoverRedirect } from "../absenceCover/sendCover";
 import { initialAdminDeadline } from "../initialAdminDeadline";
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { Connection, TYPES } from "tedious";
@@ -745,6 +746,29 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
       }
     }
 
+    // Cover at the moment of assigning (notes/m2, rules 1 and 2): handing a job to somebody who is away hands it to
+    // their cover instead, and the answer says so. Only a change of assignee counts: saving other fields of a job
+    // that already sits with someone never reshuffles it. The job's history records both names below.
+    let assignRedirect: CoverRedirect | null = null;
+    if (fields.AssignedToUserID != null) {
+      const current =
+        JobID === undefined
+          ? null
+          : ((await executeQuery(connection, "SELECT AssignedToUserID FROM Jobs WHERE JobID = @JobID", [{ name: "JobID", type: TYPES.Int, value: JobID }]))[0]?.AssignedToUserID ?? null);
+      if (current === null || Number(current) !== Number(fields.AssignedToUserID)) {
+        const plan = await coverForSend(connection, [Number(fields.AssignedToUserID)], { capability: "editJobs", senderUserId: null, type: "job" });
+        const redirect = plan.redirects[0];
+        if (redirect) {
+          const coverRefusal = redirect.toUserId === null ? null : await assigneeRefusal(connection, redirect.toUserId);
+          if (redirect.toUserId !== null && redirect.toName !== null && !coverRefusal) {
+            fields.AssignedTo = redirect.toName;
+            fields.AssignedToUserID = redirect.toUserId;
+          }
+          assignRedirect = redirect.toUserId !== null && redirect.toName !== null && !coverRefusal ? redirect : { ...redirect, source: null, toName: null, toUserId: null };
+        }
+      }
+    }
+
     const params: SqlParam[] = [];
     for (const [k, v] of Object.entries(fields)) {
       params.push({ name: k, type: COLUMN_TYPES[k as JobColumn], value: v ?? null });
@@ -1096,6 +1120,18 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
       });
     }
 
+    if (assignRedirect?.toName) {
+      await executeQuery(
+        connection,
+        `INSERT INTO JobEvents (JobID, CreatedBy, [Text], EventType) VALUES (@JobID, @CreatedBy, @Text, N'comment')`,
+        [
+          { name: "JobID", type: TYPES.Int, value: newJobId },
+          { name: "CreatedBy", type: TYPES.NVarChar, value: identity.name },
+          { name: "Text", type: TYPES.NVarChar, value: `Handed to ${assignRedirect.toName} instead of ${assignRedirect.fromName}. ${assignRedirect.coverLine}`.slice(0, 2000) },
+        ],
+      );
+    }
+
     const stored = await executeQuery(
       connection,
       `SELECT ${JOB_COLUMNS} FROM Jobs WHERE JobID = @JobID`,
@@ -1127,6 +1163,7 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
       jsonBody: {
         job: { ...(await withJobSteps(connection, await withDirectorNeeded(connection, stored)))[0], Events: events },
         ...(defects && defects.warnings.length > 0 ? { defectsWarnings: defects.warnings } : {}),
+        ...(assignRedirect ? { coverNotices: senderNotices([assignRedirect]) } : {}),
       },
     };
   } catch (error: any) {

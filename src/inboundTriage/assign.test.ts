@@ -9,6 +9,8 @@ jest.mock("../db", () => ({
   rollbackTransaction: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock("../ledger", () => ({ record: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../absenceCover/sendCover", () => ({ ...jest.requireActual("../absenceCover/sendCover"), coverForSend: jest.fn() }));
+const cover = jest.requireMock("../absenceCover/sendCover") as { coverForSend: jest.Mock };
 
 const db = jest.requireMock("../db") as { commitTransaction: jest.Mock; executeQuery: jest.Mock; rollbackTransaction: jest.Mock };
 const connection = {} as never;
@@ -22,6 +24,7 @@ interface World {
   set: { Decision: string; FeatureSchemaVersion: string; IsTest: boolean; SetId: number; ContextJson: string } | null;
   items: Record<string, unknown>[];
   user: Record<string, unknown> | null;
+  users: Record<number, Record<string, unknown>>;
   writes: { params: Record<string, unknown>; sql: string }[];
 }
 let world: World;
@@ -37,13 +40,15 @@ beforeEach(() => {
     raced: false,
     set: { ContextJson: JSON.stringify(CONTEXT), Decision: "queued", FeatureSchemaVersion: "triage-features@1", IsTest: false, SetId: 100 },
     user: { DisplayName: "Fay Facilities", Role: "facilities", UserID: 1 },
+    users: { 7: { DisplayName: "Sam Facilities", Role: "facilities", UserID: 7 } },
     writes: [],
   };
+  cover.coverForSend.mockResolvedValue({ redirects: [], userIds: [] });
   db.executeQuery.mockImplementation(async (...call: unknown[]) => {
     const sql = String(call[1]);
     const params = Object.fromEntries(((call[2] as { name: string; value: unknown }[]) ?? []).map((p) => [p.name, p.value]));
     if (/FROM dbo\.Emails WHERE EmailID = @Id/.test(sql)) return world.email ? [world.email] : [];
-    if (/FROM dbo\.AppUsers WHERE UserID = @Id/.test(sql)) return world.user && Number(params.Id) === Number(world.user.UserID) ? [world.user] : [];
+    if (/FROM dbo\.AppUsers WHERE UserID = @Id/.test(sql)) return world.user && Number(params.Id) === Number(world.user.UserID) ? [world.user] : world.users[Number(params.Id)] ? [world.users[Number(params.Id)]] : [];
     if (/FROM dbo\.LeaveRequests/.test(sql)) return world.leave.map((UserId) => ({ UserId }));
     if (/FROM dbo\.EmailRoutingSets WHERE EmailId/.test(sql)) return world.set ? [world.set] : [];
     if (/FROM dbo\.EmailRoutingItems WHERE SetId/.test(sql)) return world.items;
@@ -89,7 +94,7 @@ describe("lanes", () => {
 describe("assigning an email from the queue", () => {
   it("gives it to a suggested person: accepted, with the rank, the reasons and who did it, ledgered as email.assign", async () => {
     const result = await assignEmail(connection, input(), ACTOR, NOW);
-    expect(result).toEqual({ ok: true, value: { assigneeName: "Fay Facilities", assigneeUserId: 1, emailId: 5, outcome: "accepted", previousUserId: null } });
+    expect(result).toEqual({ ok: true, value: { assigneeName: "Fay Facilities", assigneeUserId: 1, coverNotices: [], emailId: 5, outcome: "accepted", previousUserId: null } });
     const [update] = writesTo(/UPDATE dbo\.Emails/);
     expect(update.params).toMatchObject({ AssignedBy: "Mo Manager", EmailId: 5, Expected: null, UserId: 1 });
     expect(String(update.params.Reason)).toBe("Assigned by Mo Manager\nWorks on maintenance");
@@ -177,5 +182,24 @@ describe("who may be given an email", () => {
     world.leave = [1];
     expect(await assignEmail(connection, input(), ACTOR, NOW)).toEqual({ error: "Fay Facilities is on leave today. Choose someone else.", ok: false, status: 409 });
     expect(world.writes).toHaveLength(0);
+  });
+});
+
+describe("giving an email to somebody who is away (notes/m2)", () => {
+  const redirect = { coverLine: "Covering for Fay, away until 30/10.", fromName: "Fay Facilities", fromUserId: 1, notBackYet: false, source: "team_manager", toName: "Sam Facilities", toUserId: 7, until: "2026-10-30" };
+
+  it("gives it to their cover as it is assigned, tells the manager, and records both names in the reason", async () => {
+    cover.coverForSend.mockResolvedValue({ redirects: [redirect], userIds: [7] });
+    const result = await assignEmail(connection, input(), ACTOR, NOW);
+    expect(result).toMatchObject({ ok: true, value: { assigneeName: "Sam Facilities", assigneeUserId: 7, coverNotices: ["Fay Facilities is away until 30/10/2026. This goes to Sam Facilities instead."] } });
+    const [update] = writesTo(/UPDATE dbo\.Emails/);
+    expect(update.params).toMatchObject({ UserId: 7 });
+    expect(String(update.params.Reason)).toContain("Covering for Fay, away until 30/10. Fay Facilities was chosen first.");
+    expect(cover.coverForSend.mock.calls[0][2]).toMatchObject({ capability: "promoteEmail", senderUserId: 2, type: "email" });
+  });
+
+  it("refuses, as before, only when nobody can cover", async () => {
+    cover.coverForSend.mockResolvedValue({ redirects: [{ ...redirect, source: null, toName: null, toUserId: null }], userIds: [1] });
+    expect(await assignEmail(connection, input(), ACTOR, NOW)).toEqual({ error: "Fay Facilities is away and nobody can cover. Choose someone else.", ok: false, status: 409 });
   });
 });

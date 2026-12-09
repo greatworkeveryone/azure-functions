@@ -38,7 +38,7 @@ beforeEach(() => {
   roles = [AppRole.FACILITIES_APPROVAL];
   token = "token";
   ledgerActor = { kind: "user", name: "Mo Manager", role: "facilities_manager", userId: 2 };
-  assignMock.mockResolvedValue({ ok: true, value: { assigneeName: "Fay", assigneeUserId: 4, emailId: 5, outcome: "accepted", previousUserId: null } });
+  assignMock.mockResolvedValue({ ok: true, value: { assigneeName: "Fay", assigneeUserId: 4, coverNotices: [], emailId: 5, outcome: "accepted", previousUserId: null } });
 });
 
 describe("assignEmail: who may", () => {
@@ -93,7 +93,7 @@ describe("assignEmail: input", () => {
 describe("assignEmail: outcomes", () => {
   it("answers the outcome and the email's new routing, uncached", async () => {
     const response = await assignEmail(request(GOOD), context);
-    expect(response.jsonBody).toEqual({ outcome: "accepted", routing: { emailId: 5, state: "assigned" } });
+    expect(response.jsonBody).toEqual({ coverNotices: [], outcome: "accepted", routing: { emailId: 5, state: "assigned" } });
     expect(response.headers).toMatchObject({ "Cache-Control": "no-store" });
     expect(closeConnection).toHaveBeenCalledTimes(1);
   });

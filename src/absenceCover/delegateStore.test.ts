@@ -22,7 +22,7 @@ describe("delegateStore", () => {
   it("lists the nominations in force on a date, never an archived one", async () => {
     db.executeQuery.mockResolvedValue([RAW]);
     expect(await listDelegatesOn(conn, "2026-10-26")).toHaveLength(1);
-    expect(sql()).toContain("d.ArchivedAt IS NULL AND d.FromDate <= @Date AND d.ToDate >= @Date");
+    expect(sql()).toContain("d.ArchivedAt IS NULL AND d.FromDate <= @Date AND d.ToDate >= DATEADD(day, -45, @Date)");
     expect(params().Date).toMatchObject({ type: TYPES.Date, value: new Date("2026-10-26T00:00:00Z") });
   });
 

@@ -24,6 +24,7 @@ export async function raiseCoverNotice(connection: Connection, input: NoticeInpu
     const raised = await raiseWithin(connection, {
       actor: { kind: "system", name: COVER_ACTOR_NAME },
       context: { deepLink: input.deepLink },
+      coverAtSend: false,
       policyKey: COVER_NOTICE_POLICY,
       skipConditionCheck: true,
       subjectId: String(input.coverActionId),

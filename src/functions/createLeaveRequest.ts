@@ -9,7 +9,8 @@ import {
   txFail,
   txOk,
 } from "../assetRegisterSupport";
-import { LEAVE_READ_ROLES, leaveApprovers, parseLeave } from "../leavePolicy";
+import { eligibleManager, LEAVE_READ_ROLES, leaveApprovers, parseLeave } from "../leavePolicy";
+import { coverForSend, noticesFromContext, senderNotices } from "../absenceCover/sendCover";
 import { loadPeople, peopleAudit } from "../peopleWorkflow";
 import { APPROVAL_POLICIES, APPROVAL_SUBJECTS } from "../escalation/approvals/policies";
 import { raiseApproval } from "../escalation/approvals/raise";
@@ -90,9 +91,16 @@ export async function createLeaveRequest(
     // is switched off, or a failed send, never undoes the request: the response says whether anyone was told.
     const made = held.asked;
     let notified = false;
+    // Rule 1 and 2 (notes/m2): an approver who is away is replaced by their cover as the request is sent, and the
+    // requester is told so here, in the response. The cover must be someone the leave rules accept as approver,
+    // and is never the requester (nobody approves their own leave through cover).
+    let coverNotices: string[] = [];
     if (made) {
+      const requester = { id: made.requesterId, name: made.requesterName, oid: "", role: made.requesterRole };
+      const coverEligible = (person: { name: string; role: string; userId: number }) => eligibleManager(requester, { id: person.userId, name: person.name, oid: "", role: person.role });
       const row = await raiseApproval(conn, {
         actor: ledgerUserActor({ name: made.requesterName, roles: [made.requesterRole], userId: made.requesterId }),
+        coverEligible,
         headline: "Leave request waiting for a decision",
         log: (message) => context.warn(message),
         policyKey: APPROVAL_POLICIES.leave,
@@ -101,8 +109,14 @@ export async function createLeaveRequest(
         userTargets: made.approvers.map((approver) => approver.id),
       });
       notified = row?.notificationState === "sent";
+      coverNotices = noticesFromContext(row?.context);
+      if (!row) {
+        // The chase is switched off or failed: the requester is still told who the request will be decided by.
+        const plan = await coverForSend(conn, made.approvers.map((approver) => approver.id), { eligible: coverEligible, senderUserId: made.requesterId, type: "leave_approval" });
+        coverNotices = senderNotices(plan.redirects);
+      }
     }
-    return { status: 201, jsonBody: { ...result.value, approvers: made?.approvers.map((approver) => approver.name) ?? [], notified } };
+    return { status: 201, jsonBody: { ...result.value, approvers: made?.approvers.map((approver) => approver.name) ?? [], coverNotices, notified } };
   } catch (error) {
     context.error("Leave creation failed", error);
     return { status: 500, jsonBody: { error: "Could not submit leave request" } };

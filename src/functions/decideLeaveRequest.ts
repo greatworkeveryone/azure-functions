@@ -9,7 +9,8 @@ import {
   txFail,
   txOk,
 } from "../assetRegisterSupport";
-import { LEAVE_READ_ROLES, leaveApprovers, validRevision } from "../leavePolicy";
+import { eligibleManager, LEAVE_READ_ROLES, leaveApprovers, validRevision } from "../leavePolicy";
+import { coverForSend } from "../absenceCover/sendCover";
 import { loadPeople, peopleAudit } from "../peopleWorkflow";
 import { APPROVAL_POLICIES, APPROVAL_SUBJECTS } from "../escalation/approvals/policies";
 import { concludeApproval } from "../escalation/approvals/raise";
@@ -54,12 +55,23 @@ export async function decideLeaveRequest(
       if (!row) return txFail({ status: 404, jsonBody: { error: "Request unavailable" } });
       const owner = data.staff.find((person) => person.id === row.UserId),
         own = self?.id === row.UserId;
-      if (
-        !self ||
-        (body.action === "withdraw"
-          ? !own
-          : !owner || !leaveApprovers(owner, data.staff, data.links).some((person) => person.id === self.id))
-      )
+      // The approvers the leave rules name, or the cover of one who is away right now (notes/m2, rule 1): the request
+      // was sent to that cover, so the cover may decide it. Never the person who asked (rule 8): eligibleManager
+      // refuses the owner, and the cover choice refuses the requester as sender.
+      let mayDecide = false;
+      if (self && owner && body.action !== "withdraw" && self.id !== owner.id) {
+        const approvers = leaveApprovers(owner, data.staff, data.links);
+        mayDecide = approvers.some((person) => person.id === self.id);
+        if (!mayDecide && eligibleManager(owner, self)) {
+          const plan = await coverForSend(conn, approvers.map((person) => person.id), {
+            eligible: (person) => eligibleManager(owner, { id: person.userId, name: person.name, oid: "", role: person.role }),
+            senderUserId: owner.id,
+            type: "leave_approval",
+          });
+          mayDecide = plan.redirects.some((redirect) => redirect.toUserId === self.id);
+        }
+      }
+      if (!self || (body.action === "withdraw" ? !own : !mayDecide))
         return txFail({ status: 403, jsonBody: { error: "You cannot make this decision" } });
       if (row.Revision !== body.revision) return txFail(conflict("Request changed. Reload before deciding."));
       if (

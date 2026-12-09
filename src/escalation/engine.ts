@@ -23,6 +23,8 @@ import "./adapters";
 import { requireAdapter, type EscalationAdapter } from "./adapters/registry";
 import { addClockHours, holidaysFromEnv } from "./businessTime";
 import { fallbackEmailsByRole } from "./config";
+import { coverizeTarget, coverNamed, loadCoverQuietly, redirectContext } from "./coverAtSend";
+import type { CoverRedirect, SendNeed } from "../absenceCover/sendCover";
 import { isDecisionRow, isNextStepRow, ladderOf, type LadderRaiser } from "./decisionRows";
 import { EscalationError, isUniqueViolation } from "./errors";
 import { LadderError, levelOfRole, resolveTarget, type AuthorityRouteStep, type ResolvedTarget } from "./ladder";
@@ -198,6 +200,10 @@ export interface RaiseInput {
   dueAt?: Date | null;
   /** Authority escalations: whoever prepared or created the subject. */
   excludeUserIds?: readonly number[];
+  /** Whether people who are away are swapped for their cover as this is written (default true). Off for the cover notice itself. */
+  coverAtSend?: boolean;
+  /** Extra rule on who may be a named person's cover (a leave request: someone the leave rules accept as approver). */
+  coverEligible?: SendNeed["eligible"];
   /** Appended to the subject's name: "Job #12 · Leaking roof — Needs an owner". */
   headline?: string;
   /** Whose ladder this is, when that is not the raiser's: `raiser_manager` is the
@@ -240,13 +246,16 @@ function composeSummary(input: Pick<RaiseInput, "headline" | "summary">, subject
 export async function previewTarget(
   connection: Connection,
   input: Pick<RaiseInput, "actor" | "authorityRoute" | "excludeUserIds" | "policyKey" | "preferredUserId" | "userTargets"> & { now?: Date },
-): Promise<{ policy: EscalationPolicy; target: ResolvedTarget }> {
+): Promise<{ policy: EscalationPolicy; redirects: CoverRedirect[]; target: ResolvedTarget }> {
   const now = input.now ?? new Date();
   const policy = await getPolicy(connection, input.policyKey, now.getTime());
   if (!policy) throw new EscalationError("unknown_policy", `There is no escalation policy "${input.policyKey}"`);
   const users = await listActiveUsers(connection);
   try {
-    const target = resolveTarget({
+    const cover = await loadCoverQuietly(connection, now);
+    const need: SendNeed = { senderUserId: actorUserId(input.actor) };
+    const named = coverNamed(cover, input.userTargets ?? [], need);
+    const resolved = resolveTarget({
       activeUsers: users,
       authorityRoute: input.authorityRoute,
       excludeUserIds: input.excludeUserIds,
@@ -256,11 +265,12 @@ export async function previewTarget(
       onNoTarget: "directors",
       preferredUserId: input.preferredUserId,
       raiser: raiserFor(input.actor, users),
-      userTargets: input.userTargets,
+      userTargets: named.userIds,
     });
     // "directors" never returns null: with nobody eligible it flags the escalation.
-    if (!target) throw new EscalationError("bad_request", "This escalation has nowhere to go");
-    return { policy, target };
+    if (!resolved) throw new EscalationError("bad_request", "This escalation has nowhere to go");
+    const covered = coverizeTarget(cover, resolved, need);
+    return { policy, redirects: [...named.redirects, ...covered.redirects], target: covered.target };
   } catch (error) {
     return ladderFailure(error);
   }
@@ -271,6 +281,7 @@ export async function previewTarget(
 interface RaisePlan {
   adapter: EscalationAdapter;
   input: RaiseInput;
+  redirects: CoverRedirect[];
   target: ResolvedTarget;
   users: DirectoryUser[];
   values: NewEscalation;
@@ -302,12 +313,15 @@ async function planRaise(connection: Connection, input: RaiseInput): Promise<{ e
   if (existing) return { existing };
 
   const users = await listActiveUsers(connection);
+  const cover = input.coverAtSend === false ? null : await loadCoverQuietly(connection, now);
+  const need: SendNeed = { eligible: input.coverEligible, senderUserId: actorUserId(input.actor) };
+  const named = coverNamed(cover, input.userTargets ?? [], need);
   const ladderRaiser = input.ladderRaiser
     ? { role: normaliseRole(input.ladderRaiser.role), userId: input.ladderRaiser.userId }
     : null;
   const raiser = ladderRaiser ? ladderPerson(ladderRaiser, users) : raiserFor(input.actor, users);
   const fromLevel = input.startAtRole
-    ? levelOfRole(policy.ladder, input.startAtRole, { authorityRoute: input.authorityRoute, raiserRole: raiser?.role, userTargets: input.userTargets })
+    ? levelOfRole(policy.ladder, input.startAtRole, { authorityRoute: input.authorityRoute, raiserRole: raiser?.role, userTargets: named.userIds })
     : undefined;
   let target: ResolvedTarget | null;
   try {
@@ -323,18 +337,22 @@ async function planRaise(connection: Connection, input: RaiseInput): Promise<{ e
       onNoTarget: "directors",
       preferredUserId: input.preferredUserId,
       raiser,
-      userTargets: input.userTargets,
+      userTargets: named.userIds,
     });
   } catch (error) {
     return ladderFailure(error);
   }
   if (!target) throw new EscalationError("bad_request", "This escalation has nowhere to go");
+  const covered = coverizeTarget(cover, target, need);
+  target = covered.target;
+  const redirects = [...named.redirects, ...covered.redirects];
 
   const excludeUserIds = [...(input.excludeUserIds ?? [])];
-  const userTargets = [...(input.userTargets ?? [])];
+  const userTargets = [...named.userIds];
   const context: Record<string, unknown> = {
     ...subject.context,
     ...(input.context ?? {}),
+    ...redirectContext(redirects, covered.awayUserIds),
     ...(excludeUserIds.length > 0 ? { excludeUserIds } : {}),
     ...(userTargets.length > 0 ? { userTargets } : {}),
     ...(ladderRaiser && ladderRaiser.role !== "" ? { ladder: ladderRaiser } : {}),
@@ -367,7 +385,7 @@ async function planRaise(connection: Connection, input: RaiseInput): Promise<{ e
     targetUserId: target.targetUserId,
     urgent: input.urgent ?? policy.urgent,
   };
-  return { plan: { adapter, input, target, users, values } };
+  return { plan: { adapter, input, redirects, target, users, values } };
 }
 
 /** The writes of a raise: the row, the subject's own flags and the ledger row.
@@ -383,8 +401,13 @@ async function writeRaise(connection: Connection, plan: RaisePlan): Promise<Esca
     ledgerEntry("escalation.raise", input.actor, inserted, adapter, {
       after: snapshot(inserted),
       computed:
-        flagged || target.skippedLevels.length > 0
-          ? { noIndependentTarget: flagged, skippedLevels: target.skippedLevels, ...(flagged ? { targetRole: "director" } : {}) }
+        flagged || target.skippedLevels.length > 0 || plan.redirects.length > 0
+          ? {
+              noIndependentTarget: flagged,
+              skippedLevels: target.skippedLevels,
+              ...(flagged ? { targetRole: "director" } : {}),
+              ...(plan.redirects.length > 0 ? { coverRedirects: plan.redirects.map(({ fromName, fromUserId, toName, toUserId, until }) => ({ fromName, fromUserId, toName, toUserId, until })) } : {}),
+            }
           : undefined,
       correlationId: input.correlationId,
       reason: values.note,
@@ -887,6 +910,15 @@ export interface EscalateFurtherInput {
   preferredUserId?: number | null;
 }
 
+/** A row's context for the next level: what it had, minus the last send's redirects, plus this send's. */
+function withRedirects(context: Record<string, unknown> | null, redirected: Record<string, unknown>): Record<string, unknown> | null {
+  const kept = { ...(context ?? {}) };
+  delete kept.awayUserIds;
+  delete kept.coverRedirects;
+  const next = { ...kept, ...redirected };
+  return Object.keys(next).length === 0 ? null : next;
+}
+
 function supersedeReason(code: SupersedeCode, input: EscalateFurtherInput, target: ResolvedTarget): string {
   const to = roleLabel(target.role);
   const note = input.note?.trim();
@@ -1011,7 +1043,12 @@ export async function escalateFurther(connection: Connection, input: EscalateFur
       { current: seen },
     );
   }
-  const resolvedTarget = target;
+  // The next level is written now, so someone who is away right now is swapped for their cover now (the sweep
+  // comes through here too): the new row's context keeps the redirect, and the old one's is dropped.
+  const need: SendNeed = { senderUserId: actorUserId(input.actor) };
+  const covered = coverizeTarget(await loadCoverQuietly(connection, now), target, need);
+  const resolvedTarget = covered.target;
+  const redirectedContext = redirectContext(covered.redirects, covered.awayUserIds);
 
   const correlationId = randomUUID();
   const ended = { name: actorName(input.actor), userId: actorUserId(input.actor) };
@@ -1039,7 +1076,7 @@ export async function escalateFurther(connection: Connection, input: EscalateFur
 
     const newId = await insertEscalation(connection, {
       buildingId: locked.buildingId,
-      context: locked.context,
+      context: withRedirects(locked.context, redirectedContext),
       dueAt: resolvedTarget.slaHours === null ? null : addClockHours(policy.clock, now, resolvedTarget.slaHours, holidaysFromEnv()),
       kind: locked.kind,
       lastFollowUpAt: code === RESOLUTION_CODES.followUp ? now : null,
@@ -1080,8 +1117,12 @@ export async function escalateFurther(connection: Connection, input: EscalateFur
         after: snapshot(created),
         before: { parentEscalationId: locked.escalationId },
         computed:
-          resolvedTarget.noIndependentTarget || resolvedTarget.skippedLevels.length > 0
-            ? { noIndependentTarget: resolvedTarget.noIndependentTarget, skippedLevels: resolvedTarget.skippedLevels }
+          resolvedTarget.noIndependentTarget || resolvedTarget.skippedLevels.length > 0 || covered.redirects.length > 0
+            ? {
+                noIndependentTarget: resolvedTarget.noIndependentTarget,
+                skippedLevels: resolvedTarget.skippedLevels,
+                ...(covered.redirects.length > 0 ? { coverRedirects: covered.redirects.map(({ fromName, fromUserId, toName, toUserId, until }) => ({ fromName, fromUserId, toName, toUserId, until })) } : {}),
+              }
             : undefined,
         correlationId,
         reason,

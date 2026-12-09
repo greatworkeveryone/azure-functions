@@ -118,6 +118,33 @@ function onLeave(staff: StaffFact, run: { covering: LeaveFact; end: string }, ho
   };
 }
 
+/**
+ * Someone whose recorded leave has ended but who is not yet counted as back. Back means BOTH: today is past
+ * the end of the recorded leave AND they have signed in since that end date. Leave is often extended and the
+ * paperwork follows later, and signing in during leave (a quick look) is not a return, so until both hold
+ * their cover keeps receiving their new work. Only judged while the sign-in log can be trusted (see
+ * `inactivityReason`); when it cannot, "back" falls back to the leave end date alone.
+ */
+export interface StillOut {
+  endDate: string;
+  lastSeenOn: string | null;
+  leaveRequestId: number;
+  name: string;
+  /** Business days that have finished since the leave ended with no sign-in. */
+  quietBusinessDays: number;
+  role: string;
+  startDate: string;
+  userId: number;
+}
+
+/** How far back an ended leave is looked at for "not back yet". */
+export const STILL_OUT_LOOKBACK_DAYS = 45;
+
+/** The one place that says whether a person has returned from ended leave. Pure. */
+export function hasReturned(endDate: string, lastSeenOn: string | undefined): boolean {
+  return lastSeenOn !== undefined && lastSeenOn > endDate;
+}
+
 export interface DetectInput {
   /** Darwin date of the newest access-log event of anyone: how we tell the log is still being written. Null when there is none. */
   accessLogNewestOn: string | null;
@@ -139,6 +166,10 @@ export interface Detection {
   inactivityReason: "off" | "stale" | null;
   /** Not on leave and not seen at all in the trusted log's window: not away, but not to be chosen as a cover. */
   dormantIds: number[];
+  /** Whether sign-ins can say someone is back. False: a person is back once their leave end date has passed (the fallback). */
+  signInTracking: boolean;
+  /** Leave ended, not signed in since: still counted as away for new work, never moved by the timer. */
+  stillOut: StillOut[];
 }
 
 /**
@@ -156,6 +187,7 @@ export function detectAbsences(input: DetectInput): Detection {
   const absent: AbsentPerson[] = [];
   const reason = inactivityReason(input);
   const dormantIds: number[] = [];
+  const stillOut: StillOut[] = [];
   for (const staff of input.staff) {
     const mine = input.leaves.filter((leave) => leave.userId === staff.userId && !isPartDay(leave));
     const run = leaveRun(mine, input.today, input.holidays);
@@ -165,6 +197,22 @@ export function detectAbsences(input: DetectInput): Detection {
     }
     const lastSeen = input.lastSeenOn.get(staff.userId);
     if (reason !== null) continue;
+    const ended = mine
+      .filter((leave) => leave.endDate < input.today)
+      .sort((a, b) => b.endDate.localeCompare(a.endDate) || b.requestId - a.requestId)[0];
+    if (ended && !hasReturned(ended.endDate, lastSeen)) {
+      stillOut.push({
+        endDate: ended.endDate,
+        lastSeenOn: lastSeen ?? null,
+        leaveRequestId: ended.requestId,
+        name: staff.name,
+        quietBusinessDays: quietBusinessDays(ended.endDate, input.today, input.holidays),
+        role: staff.role,
+        startDate: ended.startDate,
+        userId: staff.userId,
+      });
+      continue;
+    }
     if (lastSeen === undefined) {
       dormantIds.push(staff.userId);
       continue;
@@ -188,5 +236,5 @@ export function detectAbsences(input: DetectInput): Detection {
       userId: staff.userId,
     });
   }
-  return { absent: absent.sort((a, b) => a.name.localeCompare(b.name) || a.userId - b.userId), dormantIds, inactivityAvailable: reason === null, inactivityReason: reason };
+  return { absent: absent.sort((a, b) => a.name.localeCompare(b.name) || a.userId - b.userId), dormantIds, inactivityAvailable: reason === null, inactivityReason: reason, signInTracking: reason === null, stillOut: stillOut.sort((a, b) => a.name.localeCompare(b.name) || a.userId - b.userId) };
 }

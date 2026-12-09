@@ -26,7 +26,7 @@ function lastRow(over: Partial<CoverActionRow>): CoverActionRow {
 function world(items: CoverItem[], latest: CoverActionRow[] = [], over = {}) {
   const ctx = context(over);
   const plan = planCover({ absent: [absent()], context: ctx, items, latest: new Map(latest.map((row) => [`${row.itemType}:${row.itemId}`, row])) });
-  view.loadLiveView.mockResolvedValue({ absent: [absent()], context: ctx, inactivityAvailable: true, items, plan });
+  view.loadLiveView.mockResolvedValue({ absent: [absent()], context: ctx, inactivityAvailable: true, items, plan, state: { links: [] }, stillOut: [] });
 }
 
 const run = (over: Record<string, unknown> = {}) =>
@@ -46,7 +46,7 @@ describe("runAbsenceCover: unexpected volume of inactivity", () => {
     const ctx = context();
     const items = [item({ dueAt: soon("2026-10-28"), id: "1" })];
     const plan = planCover({ absent: people, context: ctx, items, latest: new Map() });
-    view.loadLiveView.mockResolvedValue({ absent: people, context: ctx, inactivityAvailable: true, items, plan });
+    view.loadLiveView.mockResolvedValue({ absent: people, context: ctx, inactivityAvailable: true, items, plan, state: { links: [] }, stillOut: [] });
   }
 
   it("aborts, writes nothing and says why when more than 20% of active staff look absent from their sign-ins", async () => {
@@ -67,7 +67,7 @@ describe("runAbsenceCover: unexpected volume of inactivity", () => {
   it("does not count people on leave towards the limit: booked leave is not unexpected", async () => {
     const ctx = context();
     const people = [absent(), absent({ name: "B", ref: "leave:2", userId: 3 }), absent({ name: "C", ref: "leave:3", userId: 4 })];
-    view.loadLiveView.mockResolvedValue({ absent: people, context: ctx, inactivityAvailable: true, items: [], plan: { alreadyHandled: 0, entries: [], notStranded: 0, stayed: 0 } });
+    view.loadLiveView.mockResolvedValue({ absent: people, context: ctx, inactivityAvailable: true, items: [], plan: { alreadyHandled: 0, entries: [], notStranded: 0, stayed: 0 }, state: { links: [] }, stillOut: [] });
     expect((await run({})).aborted).toBeNull();
   });
 
@@ -94,7 +94,7 @@ describe("runAbsenceCover: a business day only", () => {
   });
 
   it("reports an empty day when nobody is away", async () => {
-    view.loadLiveView.mockResolvedValue({ absent: [], context: context(), inactivityAvailable: false, items: [], plan: { alreadyHandled: 0, entries: [], notStranded: 0, stayed: 0 } });
+    view.loadLiveView.mockResolvedValue({ absent: [], context: context(), inactivityAvailable: false, items: [], plan: { alreadyHandled: 0, entries: [], notStranded: 0, stayed: 0 }, state: { links: [] }, stillOut: [] });
     expect(await run()).toMatchObject({ absent: 0, items: 0, moved: 0, suggested: 0 });
     expect(apply.applyCoverAction).not.toHaveBeenCalled();
   });

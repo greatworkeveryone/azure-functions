@@ -4,7 +4,7 @@
 // migrated is a quiet no-op, logged once per call.
 
 import type { Connection } from "tedious";
-import { concludeForSubject, raise } from "../engine";
+import { concludeForSubject, raise, type RaiseInput } from "../engine";
 import { EscalationError } from "../errors";
 import type { LedgerActor } from "../../ledger";
 import { Sentry } from "../../sentry";
@@ -25,6 +25,8 @@ const isPolicyOff = (error: unknown): boolean =>
 
 export interface RaiseApprovalInput {
   actor: LedgerActor;
+  /** Who may be an away approver's cover (a leave request: someone the leave rules accept as approver). */
+  coverEligible?: RaiseInput["coverEligible"];
   /** Whoever prepared the thing and may not be the one to approve it. */
   excludeUserIds?: readonly number[];
   headline: string;
@@ -43,6 +45,7 @@ export async function raiseApproval(connection: Connection, input: RaiseApproval
   try {
     const { created, escalation } = await raise(connection, {
       actor: input.actor,
+      coverEligible: input.coverEligible,
       excludeUserIds: input.excludeUserIds,
       headline: input.headline,
       policyKey: input.policyKey,

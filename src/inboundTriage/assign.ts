@@ -13,6 +13,7 @@ import { insertOutcome, insertSet, readLatestSet, type StoredSet } from "./event
 import { loadAssignedJobs, loadJob, loadOnLeave, STAFF_ROLES } from "./load";
 import { lanesFor } from "./routingView";
 import { todayInDarwin } from "../darwinDate";
+import { coverForSend, senderNotices } from "../absenceCover/sendCover";
 import { withTransaction } from "./tx";
 import type { FeatureVector, Lane, OutcomeKind, TriageContext } from "./types";
 
@@ -33,7 +34,7 @@ export interface AssignActor {
 }
 
 export type AssignResult =
-  | { ok: true; value: { assigneeName: string; assigneeUserId: number; emailId: number; outcome: OutcomeKind | "unchanged"; previousUserId: number | null } }
+  | { ok: true; value: { assigneeName: string; assigneeUserId: number; coverNotices: string[]; emailId: number; outcome: OutcomeKind | "unchanged"; previousUserId: number | null } }
   | { error: string; ok: false; status: 400 | 403 | 404 | 409 };
 
 const EMAIL_SQL = `SELECT EmailID, AssignedToUserId, Mailbox, IsTest, Status, MatchedJobID FROM dbo.Emails WHERE EmailID = @Id`;
@@ -84,17 +85,30 @@ export async function assignEmail(connection: Connection, input: AssignInput, ac
   const previous = email.AssignedToUserId === null || email.AssignedToUserId === undefined ? null : Number(email.AssignedToUserId);
   const staleMessage = "Someone else has changed who has this email. Refresh and try again.";
   if (previous !== input.expectedAssigneeUserId) return fail(409, staleMessage);
-  const assignee = { name: String(person.DisplayName), role: String(person.Role), userId: Number(person.UserID) };
+  let assignee = { name: String(person.DisplayName), role: String(person.Role), userId: Number(person.UserID) };
   if (previous === assignee.userId) {
-    return { ok: true, value: { assigneeName: assignee.name, assigneeUserId: assignee.userId, emailId: input.emailId, outcome: "unchanged", previousUserId: previous } };
+    return { ok: true, value: { assigneeName: assignee.name, assigneeUserId: assignee.userId, coverNotices: [], emailId: input.emailId, outcome: "unchanged", previousUserId: previous } };
   }
-  if ((await loadOnLeave(connection, today)).has(assignee.userId)) return fail(409, `${assignee.name} is on leave today. Choose someone else.`);
+  // Rule 1 and 2 (notes/m2): somebody away goes to their cover as it is given out, and the manager is told so in
+  // the answer. Only when nobody can cover (or the lookup failed and they are on leave today) is it refused.
+  let coverNotices: string[] = [];
+  const plan = await coverForSend(connection, [assignee.userId], { capability: "promoteEmail", senderUserId: actor.ledger.kind === "user" ? actor.ledger.userId : null, type: "email" });
+  const redirect = plan.redirects[0];
+  if (redirect) {
+    coverNotices = senderNotices(plan.redirects);
+    const [coverPerson] = redirect.toUserId === null ? [] : await executeQuery(connection, USER_SQL, [{ name: "Id", type: TYPES.Int, value: redirect.toUserId }]);
+    if (!coverPerson || !(STAFF_ROLES as readonly string[]).includes(String(coverPerson.Role))) return fail(409, `${assignee.name} is away and nobody can cover. Choose someone else.`);
+    assignee = { name: String(coverPerson.DisplayName), role: String(coverPerson.Role), userId: Number(coverPerson.UserID) };
+    if (previous === assignee.userId) {
+      return { ok: true, value: { assigneeName: assignee.name, assigneeUserId: assignee.userId, coverNotices, emailId: input.emailId, outcome: "unchanged", previousUserId: previous } };
+    }
+  } else if ((await loadOnLeave(connection, today)).has(assignee.userId)) return fail(409, `${assignee.name} is on leave today. Choose someone else.`);
 
   const set = latest ?? { context: manualContext(input.emailId, mailbox, today), decision: "manual" as const, featureSchemaVersion: FEATURE_SCHEMA_VERSION, isTest: email.IsTest === true || email.IsTest === 1, items: [], setId: 0 };
   const item = set.items.find((candidate) => candidate.userId === assignee.userId);
   const outcome: OutcomeKind = previous !== null ? "reassigned" : item ? "accepted" : "chose_other";
   const chosenFeatures = item ? null : await captureFeatures(connection, set, assignee, now);
-  const reasons = [`Assigned by ${actor.name}`, ...(item?.reasons.map((reason) => reason.text) ?? []), ...(input.note ? [`Note: ${input.note}`] : [])];
+  const reasons = [`Assigned by ${actor.name}`, ...(redirect ? [`${redirect.coverLine} ${redirect.fromName} was chosen first.`] : []), ...(item?.reasons.map((reason) => reason.text) ?? []), ...(input.note ? [`Note: ${input.note}`] : [])];
 
   const done = await withTransaction(connection, async () => {
     const rows = await executeQuery(connection, ASSIGN_SQL, [
@@ -122,5 +136,5 @@ export async function assignEmail(connection: Connection, input: AssignInput, ac
     return true;
   });
   if (!done) return fail(409, staleMessage);
-  return { ok: true, value: { assigneeName: assignee.name, assigneeUserId: assignee.userId, emailId: input.emailId, outcome, previousUserId: previous } };
+  return { ok: true, value: { assigneeName: assignee.name, assigneeUserId: assignee.userId, coverNotices, emailId: input.emailId, outcome, previousUserId: previous } };
 }

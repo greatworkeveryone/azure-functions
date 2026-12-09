@@ -51,6 +51,7 @@ import { decisionErrorResponse, decisionPeople, peopleFor } from "../jobDecision
 import { recordRoleDenial } from "../jobDecisions/refusal";
 import { parseRespondBody } from "../jobDecisions/respond";
 import { respondDecision } from "../jobDecisions/respondService";
+import { senderNotices } from "../absenceCover/sendCover";
 import { RESPOND_TO_DECISION_ROLES } from "../jobDecisions/roles";
 import { checkRateLimit } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
@@ -86,6 +87,7 @@ export async function respondToJobDecision(request: HttpRequest, context: Invoca
     const people = await peopleFor(connection, [...answered.request.decisionMakers.userIds, ...decisionPeople(answered.decision)]);
     return {
       jsonBody: {
+        coverNotices: senderNotices(answered.redirects),
         decision: toDecisionDto(answered.decision, people, toChaseDto(answered.chase, answered.users, now), now),
         job: answered.job,
         replaced: answered.replaced.map((decision) => decision.decisionId),

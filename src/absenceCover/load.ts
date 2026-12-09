@@ -11,7 +11,7 @@ import type { DirectoryUser } from "../escalation/types";
 import type { ReportingLink as LeaveLink, StaffMember } from "../leavePolicy";
 import { loadPeople } from "../peopleWorkflow";
 import type { AuthorityFacts } from "../approvalAuthority";
-import type { LeaveFact } from "./absence";
+import { STILL_OUT_LOOKBACK_DAYS, type LeaveFact } from "./absence";
 import { listDelegatesOn } from "./delegateStore";
 import { probeEmailColumns, type EmailColumns } from "./inventory/emails";
 import type { CoverDelegate } from "./types";
@@ -29,13 +29,13 @@ export interface CoverState {
   staff: StaffMember[];
 }
 
-/** Approved leave that has not finished, starting within 90 days: enough to see back-to-back leave run on. */
+/** Approved leave that has not finished or ended in the last 45 days (so "not back yet" can be told), starting within 90 days. */
 async function loadLeaves(connection: Connection, today: string): Promise<LeaveFact[]> {
   const rows = await executeQuery(
     connection,
     `SELECT RequestId, UserId, Kind, Hours, CONVERT(VARCHAR(10), StartDate, 23) AS StartDate, CONVERT(VARCHAR(10), EndDate, 23) AS EndDate, UpdatedAt
        FROM dbo.LeaveRequests
-      WHERE Status = N'approved' AND EndDate >= @Today AND StartDate <= DATEADD(day, 90, @Today)`,
+      WHERE Status = N'approved' AND EndDate >= DATEADD(day, -${STILL_OUT_LOOKBACK_DAYS}, @Today) AND StartDate <= DATEADD(day, 90, @Today)`,
     [{ name: "Today", type: TYPES.Date, value: new Date(`${today}T00:00:00Z`) }],
   );
   return rows.map((row) => ({

@@ -27,7 +27,7 @@ export interface ResolvedOwner {
 
 const byName = (a: DirectoryUser, b: DirectoryUser): number => a.name.localeCompare(b.name) || a.userId - b.userId;
 
-function person(user: DirectoryUser): ResolvedOwner {
+export function person(user: DirectoryUser): ResolvedOwner {
   return {
     kind: "user",
     ladder: { role: normaliseRole(user.role), userId: user.userId },

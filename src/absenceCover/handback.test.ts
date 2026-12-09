@@ -44,7 +44,7 @@ const row = (over: Partial<CoverActionRow> = {}): CoverActionRow => ({
 
 beforeEach(() => {
   jest.resetAllMocks();
-  absences.loadAbsences.mockResolvedValue({ absent: [], state: { directory: DIRECTORY } });
+  absences.loadAbsences.mockResolvedValue({ absent: [], state: { directory: DIRECTORY }, stillOut: [] });
   store.listRecentActions.mockResolvedValue([]);
   emails.probeEmailColumns.mockResolvedValue({ assignedToUserId: true });
 });
@@ -63,7 +63,12 @@ describe("buildHandback", () => {
   });
 
   it("is not returned while they are still away", async () => {
-    absences.loadAbsences.mockResolvedValue({ absent: [absent()], state: { directory: DIRECTORY } });
+    absences.loadAbsences.mockResolvedValue({ absent: [absent()], state: { directory: DIRECTORY }, stillOut: [] });
+    expect((await buildHandback(conn, fay)).returned).toBe(false);
+  });
+
+  it("is not returned while their leave has ended but they have not signed in since (still counted away)", async () => {
+    absences.loadAbsences.mockResolvedValue({ absent: [], state: { directory: DIRECTORY }, stillOut: [{ userId: 1 }] });
     expect((await buildHandback(conn, fay)).returned).toBe(false);
   });
 

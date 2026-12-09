@@ -53,6 +53,7 @@ import { decisionErrorResponse } from "../jobDecisions/http";
 import { parseRequestBody } from "../jobDecisions/request";
 import { ASK_FOR_DECISION_ROLES } from "../jobDecisions/roles";
 import { requestDecision } from "../jobDecisions/service";
+import { senderNotices } from "../absenceCover/sendCover";
 import { peopleByIds } from "../jobDecisions/store";
 import { checkRateLimit } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
@@ -89,6 +90,7 @@ export async function requestJobDecision(request: HttpRequest, context: Invocati
     return {
       jsonBody: {
         callThem: outcome.schedule.callThem,
+        coverNotices: senderNotices(outcome.redirects),
         chase: toChaseDto(outcome.chase, outcome.users, new Date()),
         request: toRequestDto(outcome.request, people),
       },

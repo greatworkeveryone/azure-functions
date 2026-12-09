@@ -6,6 +6,9 @@
 // ledger row, no decision" and the order of writes, not just the calls made.
 import type { Connection } from "tedious";
 import { record, type LedgerActor } from "../ledger";
+import { loadSendCover, noticesFromContext, toAwayMap, type SendCover } from "../absenceCover/sendCover";
+import { absent as absentPerson } from "../__tests__/fixtures/absenceCover";
+import type { CoverDelegate } from "../absenceCover/types";
 import { registerAdapter, unregisterAdapter, type EscalationAdapter } from "./adapters/registry";
 import {
   acknowledge,
@@ -38,6 +41,7 @@ jest.mock("../db", () => ({
   rollbackTransaction: jest.fn(),
 }));
 jest.mock("../ledger");
+jest.mock("../absenceCover/sendCover", () => ({ ...jest.requireActual("../absenceCover/sendCover"), loadSendCover: jest.fn() }));
 jest.mock("./notifier");
 jest.mock("./policies");
 
@@ -1873,5 +1877,125 @@ describe("a next step is done on the job, not claimed, resolved or withdrawn fro
       raise(conn, { actor: actorOf(DEE), now: NOW, policyKey: "job.next_step", subjectId: "12", subjectType: "job", userTargets: [ALANA.userId] }),
     ).rejects.toMatchObject({ code: "condition_not_met" });
     expect(jobAdapter.isConditionActive).toHaveBeenCalledWith(conn, { policyKey: "job.next_step", subjectId: "12", subjectType: "job" }, NOW);
+  });
+});
+
+
+// ── cover at the moment of sending (notes/m2, rules 1, 2, 6, 7, 8) ───────────
+
+describe("cover at the moment of sending", () => {
+  const GUS = user(9, "Gus", "director");
+  const away = (who: DirectoryUser[], extra: { delegates?: CoverDelegate[]; notBackYet?: boolean } = {}): SendCover => ({
+    away: toAwayMap({
+      absent: extra.notBackYet ? [] : who.map((person) => absentPerson({ endDate: "2026-10-13", name: person.name, returnDate: "2026-10-14", role: person.role, userId: person.userId })),
+      stillOut: extra.notBackYet ? who.map((person) => ({ endDate: "2026-10-09", lastSeenOn: "2026-10-05", leaveRequestId: 11, name: person.name, quietBusinessDays: 1, role: person.role, startDate: "2026-10-05", userId: person.userId })) : [],
+    }),
+    context: { absentIds: new Set(who.map((person) => person.userId)), delegates: extra.delegates ?? [], directory: mockWorld.users, dormantIds: new Set(), links: [], moneyFacts: null, today: "2026-10-12" },
+    signInTracking: true,
+  });
+  const withAway = (cover: SendCover) => jest.mocked(loadSendCover).mockResolvedValue(cover);
+  const decision = (over: Partial<Parameters<typeof raise>[1]> = {}) =>
+    raise(conn, { actor: actorOf(FAY), now: NOW, policyKey: "job.decision_pending", reason: "needs_decision", subjectId: "12", subjectType: "job", userTargets: [ADAM.userId], ...over });
+
+  it("sends to the approver's cover at once when the approver is away but back tomorrow, and keeps both names on the row", async () => {
+    withAway(away([ADAM]));
+    const { escalation } = await decision();
+
+    expect(escalation.targetUserId).toBe(BEA.userId);
+    expect(escalation.context).toMatchObject({ userTargets: [BEA.userId] });
+    const [redirect] = (escalation.context as { coverRedirects: Record<string, unknown>[] }).coverRedirects;
+    expect(redirect).toMatchObject({ fromName: "Adam", fromUserId: 1, toName: "Bea", toUserId: 2, until: "2026-10-13", coverLine: "Covering for Adam, away until 13/10." });
+    expect(noticesFromContext(escalation.context)).toEqual(["Adam is away until 13/10/2026. This goes to Bea instead."]);
+    expect(ledgerCalls().find((entry) => entry.action === "escalation.raise")?.computed).toMatchObject({ coverRedirects: [{ fromName: "Adam", toName: "Bea" }] });
+    expect(jest.mocked(notifyTargets)).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the cover nominated for the absence before anyone else", async () => {
+    withAway(away([ADAM], { delegates: [{ coverDelegateId: 1, delegateUserId: CAM.userId, fromDate: "2026-10-10", leaveRequestId: 11, toDate: "2026-10-13", userId: ADAM.userId }] }));
+    const { escalation } = await decision({ policyKey: "job.next_step" });
+    expect(escalation.targetUserId).toBe(CAM.userId);
+  });
+
+  it("treats someone whose leave ended but who has not signed in as still away", async () => {
+    withAway(away([ADAM], { notBackYet: true }));
+    const { escalation } = await decision();
+    expect(escalation.targetUserId).toBe(BEA.userId);
+    expect(noticesFromContext(escalation.context)[0]).toContain("has not signed in since their leave ended on 09/10/2026, so is counted as still away");
+    expect(JSON.stringify(escalation.context)).not.toContain("2026-10-05");
+  });
+
+  it("follows the chain when the cover is away too, and never loops", async () => {
+    withAway(away([ADAM, BEA]));
+    const { escalation } = await decision();
+    expect(escalation.targetUserId).toBe(DEE.userId);
+    const [redirect] = (escalation.context as { coverRedirects: { source: string }[] }).coverRedirects;
+    expect(redirect.source).toBe("ladder");
+  });
+
+  it("keeps it with the away person and tells the sender when nobody is free to cover", async () => {
+    withAway(away([ADAM, BEA, DEE]));
+    const { escalation } = await decision();
+    expect(escalation.targetUserId).toBe(ADAM.userId);
+    expect(noticesFromContext(escalation.context)[0]).toBe("Adam is away until 13/10/2026, and nobody is free to cover, so it stays with Adam and a manager will see it.");
+  });
+
+  it("never makes the person who is asking their own cover (a leave request is never approved by its requester)", async () => {
+    withAway(away([ADAM, BEA]));
+    const { escalation } = await decision({ actor: actorOf(DEE) });
+    expect(escalation.targetUserId).not.toBe(DEE.userId);
+    expect(escalation.targetUserId).toBe(ADAM.userId);
+  });
+
+  it("applies the caller's rule on who may cover (the leave rules' approvers)", async () => {
+    withAway(away([ADAM]));
+    const { escalation } = await decision({ coverEligible: (person) => person.userId === DEE.userId });
+    expect(escalation.targetUserId).toBe(DEE.userId);
+  });
+
+  it("sends nothing to a person who is back: no redirect, no change", async () => {
+    withAway(away([CAM]));
+    const { escalation } = await decision();
+    expect(escalation.targetUserId).toBe(ADAM.userId);
+    expect(escalation.context).not.toHaveProperty("coverRedirects");
+  });
+
+  it("leaves away people out of who is told at a level whose others are in", async () => {
+    mockWorld.users = [ADAM, BEA, DEE, FAY];
+    withAway(away([ADAM]));
+    const { escalation } = await raiseManual({ actor: actorOf(FAY), policyKey: "job.stalled_unacknowledged" });
+    expect(escalation.targetUserId).toBeNull();
+    expect(escalation.context).toMatchObject({ awayUserIds: [ADAM.userId] });
+    expect((escalation.context as { coverRedirects: { source: string; toName: string }[] }).coverRedirects[0]).toMatchObject({ source: "same_level", toName: "Bea" });
+  });
+
+  it("moves up the ladder onto someone who is in, as the sweep does (escalateFurther)", async () => {
+    mockWorld.users = [ADAM, BEA, DEE, FAY, GUS];
+    withAway(away([]));
+    const { escalation } = await raiseManual({ actor: actorOf(FAY), policyKey: "job.stalled_unacknowledged" });
+    withAway(away([DEE]));
+    const { next } = await escalateFurther(conn, { actor: SWEEP_ACTOR, escalationId: escalation.escalationId, mode: "next_level", now: NOW });
+    expect(next.context).toMatchObject({ awayUserIds: [DEE.userId] });
+    expect(next.context).toHaveProperty("coverRedirects");
+    expect(ledgerCalls().filter((entry) => entry.action === "escalation.raise").pop()?.computed).toMatchObject({ coverRedirects: [{ fromName: "Dee" }] });
+  });
+
+  it("tells the sender before sending: the preview carries the redirects", async () => {
+    withAway(away([ADAM]));
+    const preview = await previewTarget(conn, { actor: actorOf(FAY), policyKey: "job.decision_pending", userTargets: [ADAM.userId], now: NOW });
+    expect(preview.redirects.map((entry) => [entry.fromName, entry.toName])).toEqual([["Adam", "Bea"]]);
+    expect(preview.target.targetUserId).toBe(BEA.userId);
+  });
+
+  it("sends unredirected, and carries on, when who is away cannot be read", async () => {
+    jest.mocked(loadSendCover).mockRejectedValue(new Error("sql down"));
+    const { escalation } = await decision();
+    expect(escalation.targetUserId).toBe(ADAM.userId);
+  });
+
+  it("does not look at who is away for the cover notice itself (coverAtSend false)", async () => {
+    withAway(away([ADAM]));
+    const { escalation } = await decision({ coverAtSend: false });
+    expect(escalation.targetUserId).toBe(ADAM.userId);
+    expect(loadSendCover).not.toHaveBeenCalled();
   });
 });

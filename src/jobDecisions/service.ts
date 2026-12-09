@@ -29,6 +29,10 @@ import { findLiveEscalation, listActiveUsers } from "../escalation/store";
 import type { DirectoryUser, EscalationRow } from "../escalation/types";
 import { ADMIN_KIND } from "../jobKinds";
 import { newCorrelationId, record, type LedgerActor } from "../ledger";
+import { coverNamed, loadCoverQuietly, redirectContext } from "../escalation/coverAtSend";
+import type { CoverRedirect } from "../absenceCover/sendCover";
+import { executeQuery } from "../db";
+import { TYPES } from "tedious";
 import { resolveDecisionMakers } from "./people";
 import { RequestError, type ParsedRequest } from "./request";
 import {
@@ -56,6 +60,8 @@ export interface RequestContext {
 export interface AskedOutcome {
   /** The live escalation after the emails went out. */
   chase: EscalationRow;
+  /** Asked people who are away, and who was asked in their place (notes/m2): the asker is told in the response. */
+  redirects: CoverRedirect[];
   request: DecisionRequestRow;
   schedule: TierSchedule;
   /** Everyone active in AppUsers at the time, for naming people in the response. */
@@ -117,6 +123,7 @@ export async function requestDecision(connection: Connection, context: RequestCo
   let announce: () => Promise<EscalationRow>;
   let requestId: number;
   let users: DirectoryUser[];
+  let redirects: CoverRedirect[] = [];
   try {
     const job = await lockJob(connection, parsed.jobId);
     if (!job) throw new RequestError("job_not_found", "That job doesn't exist.", 404);
@@ -136,7 +143,14 @@ export async function requestDecision(connection: Connection, context: RequestCo
     }
 
     users = await listActiveUsers(connection);
-    const makers = resolveDecisionMakers(parsed.makers, users, actor.userId);
+    const resolved = resolveDecisionMakers(parsed.makers, users, actor.userId);
+    // Rule 1 and 2 (notes/m2): a person asked who is away is replaced by their cover now. For a role ask, only when
+    // the whole role is away (the others in the role are the cover); the named away person is never kept beside it.
+    const cover = await loadCoverQuietly(connection, now);
+    const wholeRoleAway = cover !== null && resolved.userIds.every((id) => cover.away.has(id));
+    const covered = parsed.makers.mode === "named" || wholeRoleAway ? coverNamed(cover, resolved.userIds, { capability: "respondToDecision", senderUserId: actor.userId, type: "decision_request" }) : { redirects: [], userIds: resolved.userIds };
+    redirects = covered.redirects;
+    const makers = { ...resolved, userIds: covered.userIds };
     const correlationId = newCorrelationId();
 
     requestId = await insertRequest(connection, {
@@ -168,6 +182,7 @@ export async function requestDecision(connection: Connection, context: RequestCo
           tier: schedule.tier,
         },
         schedule: { escalateAt: isoOrNull(schedule.escalateAt), remindAt: schedule.remindAt.map((at) => at.toISOString()) },
+        ...redirectContext(redirects, []),
       },
       correlationId,
       dueAt: schedule.escalateAt,
@@ -188,6 +203,18 @@ export async function requestDecision(connection: Connection, context: RequestCo
 
     const request = await getRequestRow(connection, requestId);
     if (!request) throw new Error(`decision request ${requestId} vanished inside its own transaction`);
+    // The job's history names both people, so the cover can see why it is with them (rule 6).
+    for (const redirect of redirects.filter((entry) => entry.toName !== null)) {
+      await executeQuery(
+        connection,
+        `INSERT INTO dbo.JobEvents (JobID, CreatedBy, [Text], EventType) VALUES (@JobID, @CreatedBy, @Text, N'comment')`,
+        [
+          { name: "JobID", type: TYPES.Int, value: job.jobId },
+          { name: "CreatedBy", type: TYPES.NVarChar, value: actor.name },
+          { name: "Text", type: TYPES.NVarChar, value: `The decision request goes to ${redirect.toName} instead of ${redirect.fromName}. ${redirect.coverLine}`.slice(0, 2000) },
+        ],
+      );
+    }
     await record(connection, {
       action: "decision.requested",
       actor,
@@ -209,7 +236,7 @@ export async function requestDecision(connection: Connection, context: RequestCo
   const chase = await announce();
   const request = await getRequestRow(connection, requestId);
   if (!request) throw new Error(`decision request ${requestId} is not there after its commit`);
-  return { chase, request, schedule, users };
+  return { chase, redirects, request, schedule, users };
 }
 
 export interface WithdrawInput {

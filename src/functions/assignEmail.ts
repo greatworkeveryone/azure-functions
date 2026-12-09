@@ -43,7 +43,7 @@ export async function assignEmail(request: HttpRequest, context: InvocationConte
       return result.status === 409 ? conflict(result.error) : badRequest(result.error);
     }
     const routing = (await loadRouting(connection, [result.value.emailId])).get(result.value.emailId) ?? null;
-    return { headers: { "Cache-Control": "no-store" }, jsonBody: { outcome: result.value.outcome, routing }, status: 200 };
+    return { headers: { "Cache-Control": "no-store" }, jsonBody: { coverNotices: result.value.coverNotices, outcome: result.value.outcome, routing }, status: 200 };
   } catch (error) {
     context.error("assignEmail failed:", error instanceof Error ? error.message : error);
     return errorResponse("Could not assign the email", error);

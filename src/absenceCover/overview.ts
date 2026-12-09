@@ -9,6 +9,7 @@ import { canTakeBackMove, isMovable } from "./moves/domain";
 import { inTeamOf, type CoverCaller } from "./access";
 import { listRecentActions, type CoverActionRow } from "./coverActionStore";
 import type { PlanEntry } from "./plan";
+import { delegateApplies } from "./resolveCover";
 import type { LiveView } from "./view";
 import type { Connection } from "tedious";
 import type { AbsenceKind, CoverSource, Importance, ItemType } from "./types";
@@ -149,7 +150,7 @@ export async function buildOverview(connection: Connection, caller: CoverCaller,
     away: away.map((person): AwayDto => {
       const own = entries.filter((entry) => entry.absent.userId === person.userId);
       const delegate = view.context.delegates
-        .filter((row) => row.userId === person.userId)
+        .filter((row) => delegateApplies(row, person, view.today))
         .sort((a, b) => b.coverDelegateId - a.coverDelegateId)[0];
       return {
         cover: delegate ? { name: names.get(delegate.delegateUserId) ?? "Unknown", source: "delegate", userId: delegate.delegateUserId } : null,

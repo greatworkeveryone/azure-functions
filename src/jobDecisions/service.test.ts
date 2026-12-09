@@ -9,6 +9,8 @@ import { raiseWithin, withdrawWithin } from "../escalation/engine";
 import type { EscalationRow } from "../escalation/types";
 import { record } from "../ledger";
 import { RequestError, parseRequestBody } from "./request";
+import { senderText, toAwayMap } from "../absenceCover/sendCover";
+import { absent as absentPerson } from "../__tests__/fixtures/absenceCover";
 import { requestDecision, withdrawDecision, type UserActor } from "./service";
 import { TierError, type TierRequest } from "./tiers";
 
@@ -20,6 +22,8 @@ jest.mock("../db", () => ({
 }));
 jest.mock("../ledger", () => ({ ...jest.requireActual("../ledger"), record: jest.fn() }));
 jest.mock("../escalation/engine", () => ({ raiseWithin: jest.fn(), withdrawWithin: jest.fn() }));
+jest.mock("../escalation/coverAtSend", () => ({ ...jest.requireActual("../escalation/coverAtSend"), loadCoverQuietly: jest.fn() }));
+const coverRead = (jest.requireMock("../escalation/coverAtSend") as { loadCoverQuietly: jest.Mock }).loadCoverQuietly;
 
 const db = require("../db") as { beginTransaction: jest.Mock; commitTransaction: jest.Mock; executeQuery: jest.Mock; rollbackTransaction: jest.Mock };
 const raise = jest.mocked(raiseWithin);
@@ -83,6 +87,7 @@ function installDatabase(): void {
       return [{ RequestId: found.RequestId }];
     }
     if (/FROM dbo\.Escalations\s+WHERE SubjectType = @SubjectType/.test(text)) return world.live ? [world.live] : [];
+    if (/INSERT INTO dbo\.JobEvents/.test(text)) return [];
     throw new Error(`unexpected SQL: ${text}`);
   });
 }
@@ -126,6 +131,7 @@ const adminJob = (over: Row = {}): Row => ({
 });
 
 beforeEach(() => {
+  coverRead.mockReset().mockResolvedValue(null);
   jest.clearAllMocks();
   world = { attachments: new Set([77]), events: [], insertError: null, job: adminJob(), live: null, requests: [] };
   installDatabase();
@@ -155,6 +161,32 @@ beforeEach(() => {
 const writes = () => world.events.filter((e) => e !== "begin" && e !== "commit" && e !== "rollback");
 
 // ── ask ──────────────────────────────────────────────────────────────────────
+
+describe("requestDecision: somebody asked is away (notes/m2)", () => {
+  const awayCover = (ids: number[]) => ({
+    away: toAwayMap({ absent: ids.map((id) => absentPerson({ endDate: "2026-10-13", name: String(USERS.find((row) => row.UserID === id)?.DisplayName), returnDate: "2026-10-14", role: String(USERS.find((row) => row.UserID === id)?.Role), userId: id })), stillOut: [] }),
+    context: { absentIds: new Set(ids), delegates: [], directory: USERS.map((row) => ({ email: String(row.Email), entraOid: String(row.EntraOid), name: String(row.DisplayName), role: String(row.Role), userId: Number(row.UserID) })), dormantIds: new Set(), links: [], moneyFacts: null, today: "2026-10-12" },
+    signInTracking: true,
+  });
+
+  it("asks their cover now instead, records both names in the job's history, and tells the asker", async () => {
+    coverRead.mockResolvedValue(awayCover([3]));
+    const outcome = await requestDecision(conn, ctx(), body());
+    expect(raise.mock.calls[0][1]).toMatchObject({ userTargets: [4, 5] });
+    expect(raise.mock.calls[0][1].context).toMatchObject({ coverRedirects: [{ fromName: "Cam", toName: "Kirstin", toUserId: 4 }] });
+    expect(JSON.parse(String(db.executeQuery.mock.calls.find((call) => /INSERT INTO dbo\.JobDecisionRequests/.test(String(call[1])))?.[2].find((param: { name: string }) => param.name === "DecisionMakers").value))).toMatchObject({ userIds: [4, 5] });
+    expect(outcome.redirects.map((entry) => senderText(entry))).toEqual(["Cam is away until 13/10/2026. This goes to Kirstin instead."]);
+    const history = db.executeQuery.mock.calls.find((call) => /INSERT INTO dbo\.JobEvents/.test(String(call[1])));
+    expect(history?.[2].find((param: { name: string }) => param.name === "Text").value).toBe("The decision request goes to Kirstin instead of Cam. Covering for Cam, away until 13/10.");
+  });
+
+  it("asks nobody extra and says nothing when everybody asked is in", async () => {
+    coverRead.mockResolvedValue(null);
+    const outcome = await requestDecision(conn, ctx(), body());
+    expect(raise.mock.calls[0][1]).toMatchObject({ userTargets: [3, 5] });
+    expect(outcome.redirects).toEqual([]);
+  });
+});
 
 describe("requestDecision", () => {
   it("writes the request, raises the escalation and ledgers it in one transaction, then emails after the commit", async () => {

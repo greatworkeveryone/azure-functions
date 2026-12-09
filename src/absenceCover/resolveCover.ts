@@ -13,7 +13,8 @@ import { decideAuthority } from "../approvalAuthority";
 import { managerRoleFor, normaliseRole, ROLES } from "../escalation/roles";
 import type { DirectoryUser } from "../escalation/types";
 import { ineligibleReason, INELIGIBLE_TEXT } from "./eligibility";
-import type { AbsentPerson, CoverContext, CoverItem, CoverResolution, CoverSource, SkippedCover } from "./types";
+import { addDaysIso } from "../darwinDate";
+import type { AbsentPerson, CoverContext, CoverDelegate, CoverItem, CoverResolution, CoverSource, SkippedCover } from "./types";
 
 const TEAM_MANAGER_ROLE: Record<string, string> = {
   accounts: ROLES.accountsManager,
@@ -28,9 +29,23 @@ function activeUser(context: CoverContext, userId: number): DirectoryUser | unde
   return context.directory.find((user) => user.userId === userId);
 }
 
+/** A nomination that ended up to this many days before the absence began or continued still stands. */
+const DELEGATE_CARRY_DAYS = 4;
+
+/**
+ * Whether a nomination covers this absence. In force today, or one that ended just before the leave as it now
+ * stands began (a weekend or a holiday between): leave that is extended after the fact, or whose paperwork is
+ * late, keeps the cover chosen for it instead of handing the work to somebody else halfway through.
+ */
+export function delegateApplies(row: CoverDelegate, absent: Pick<AbsentPerson, "startDate" | "userId">, today: string): boolean {
+  if (row.userId !== absent.userId || row.fromDate > today) return false;
+  if (today <= row.toDate) return true;
+  return absent.startDate !== null && row.toDate >= addDaysIso(absent.startDate, -DELEGATE_CARRY_DAYS);
+}
+
 function delegatesFor(absent: AbsentPerson, context: CoverContext): number[] {
   return context.delegates
-    .filter((row) => row.userId === absent.userId && row.fromDate <= context.today && context.today <= row.toDate)
+    .filter((row) => delegateApplies(row, absent, context.today))
     .sort((a, b) => Number(b.leaveRequestId === absent.leaveRequestId) - Number(a.leaveRequestId === absent.leaveRequestId) || b.coverDelegateId - a.coverDelegateId)
     .map((row) => row.delegateUserId);
 }

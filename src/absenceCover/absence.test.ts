@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import { NO_HOLIDAYS } from "../escalation/businessTime";
 import { DIRECTORY, TODAY } from "../__tests__/fixtures/absenceCover";
-import { detectAbsences, displayDate, neutralReason, quietBusinessDays, returnDateAfter, type DetectInput, type LeaveFact } from "./absence";
+import { detectAbsences, displayDate, hasReturned, neutralReason, quietBusinessDays, returnDateAfter, type DetectInput, type LeaveFact } from "./absence";
 
 const leave = (over: Partial<LeaveFact> = {}): LeaveFact => ({
   approvedOn: "2026-10-01",
@@ -213,4 +213,69 @@ describe("neutralReason: the only words other people read", () => {
 
 it("writes dates as DD/MM/YYYY", () => {
   expect(displayDate("2026-11-02")).toBe("02/11/2026");
+});
+
+// notes/m2, rule 3: back means the leave has ended AND they have signed in since that end date.
+describe("detectAbsences: not back yet (leave ended, no sign-in since)", () => {
+  const ended = leave({ endDate: "2026-10-23", startDate: "2026-10-19" }); // a Friday; TODAY is the Monday after
+
+  it("hasReturned needs a sign-in on a day after the leave ended", () => {
+    expect(hasReturned("2026-10-23", undefined)).toBe(false);
+    expect(hasReturned("2026-10-23", "2026-10-20")).toBe(false);
+    expect(hasReturned("2026-10-23", "2026-10-23")).toBe(false);
+    expect(hasReturned("2026-10-23", "2026-10-24")).toBe(true);
+  });
+
+  it("keeps cover going on the day after the leave ended when they have not signed in, without calling them inactive", () => {
+    const result = detect({ leaves: [ended] });
+    expect(result.absent).toEqual([]);
+    expect(result.stillOut).toEqual([expect.objectContaining({ endDate: "2026-10-23", leaveRequestId: 11, userId: 1, quietBusinessDays: 0 })]);
+    expect(result.signInTracking).toBe(true);
+  });
+
+  it("does not count signing in during the leave, or on its last day, as coming back", () => {
+    expect(detect({ lastSeenOn: new Map([[1, "2026-10-21"]]), leaves: [ended] }).stillOut).toHaveLength(1);
+    expect(detect({ lastSeenOn: new Map([[1, "2026-10-23"]]), leaves: [ended] }).stillOut).toHaveLength(1);
+  });
+
+  it("ends when they sign in after the leave ended", () => {
+    const result = detect({ lastSeenOn: new Map([[1, "2026-10-26"]]), leaves: [ended] });
+    expect(result.stillOut).toEqual([]);
+    expect(result.absent).toEqual([]);
+  });
+
+  it("counts the business days that have finished since the leave ended, for the manager's notice", () => {
+    const result = detect({ leaves: [leave({ endDate: "2026-10-21" })] });
+    expect(result.stillOut[0].quietBusinessDays).toBe(2);
+  });
+
+  it("is the same person on leave, not reshuffled, when the extension is recorded after the fact", () => {
+    const before = detect({ leaves: [leave({ endDate: "2026-10-21" })] });
+    expect(before.stillOut.map((person) => person.userId)).toEqual([1]);
+    const extension = leave({ approvedOn: "2026-10-26", endDate: "2026-10-28", requestId: 12, startDate: "2026-10-22" });
+    const after = detect({ leaves: [leave({ endDate: "2026-10-21" }), extension] });
+    expect(after.stillOut).toEqual([]);
+    expect(after.absent).toHaveLength(1);
+    expect(after.absent[0]).toMatchObject({ userId: 1, endDate: "2026-10-28" });
+  });
+
+  it("falls back to the leave end date alone when sign-ins cannot be trusted", () => {
+    const off = detect({ accessLoggingOn: false, accessLogNewestOn: null, leaves: [ended] });
+    expect(off.stillOut).toEqual([]);
+    expect(off.signInTracking).toBe(false);
+    const stale = detect({ accessLogNewestOn: "2026-10-01", leaves: [ended] });
+    expect(stale.stillOut).toEqual([]);
+    expect(stale.signInTracking).toBe(false);
+  });
+
+  it("looks at the latest leave that ended, not an older one, and ignores a dentist's hour", () => {
+    const older = leave({ endDate: "2026-10-09", requestId: 5, startDate: "2026-10-05" });
+    expect(detect({ leaves: [older, ended] }).stillOut[0].leaveRequestId).toBe(11);
+    const hour = leave({ endDate: "2026-10-23", hours: 1, startDate: "2026-10-23" });
+    expect(detect({ leaves: [hour] }).stillOut).toEqual([]);
+  });
+
+  it("has nobody on a business day with no ended leave", () => {
+    expect(detect({ leaves: [leave({ endDate: "2026-12-31", startDate: "2026-12-01" })] }).stillOut).toEqual([]);
+  });
 });

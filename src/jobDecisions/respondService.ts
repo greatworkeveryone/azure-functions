@@ -56,7 +56,8 @@ import {
   type JobParties,
 } from "./decisionsStore";
 import { followUpSchedule } from "./followUp";
-import { resolveNextStepOwner, type ResolvedOwner } from "./owner";
+import { person as ownerOf, resolveNextStepOwner, type ResolvedOwner } from "./owner";
+import { coverForSend, type CoverRedirect } from "../absenceCover/sendCover";
 import { RequestError } from "./request";
 import { validateDeferUntil, type ParsedResponse } from "./respond";
 import { decisionEventText, decisionSnapshot, darwinDay } from "./snapshots";
@@ -82,6 +83,8 @@ export interface AnsweredOutcome {
   job: { assignedTo: string | null; assignedToUserId: number | null; jobId: number };
   /** The open steps of earlier decisions that this one took over from. */
   replaced: DecisionRow[];
+  /** Who the next step was handed to instead of the person named, because they are away (notes/m2). */
+  redirects: CoverRedirect[];
   /** The request, answered. */
   request: DecisionRequestRow;
   /** Everyone active in AppUsers at the time, for naming people in the response. */
@@ -163,7 +166,8 @@ export async function respondDecision(connection: Connection, context: RespondCo
 
   await beginTransaction(connection);
   let announce: (() => Promise<EscalationRow>) | null = null;
-  let outcome: Omit<AnsweredOutcome, "chase" | "request" | "users">;
+  let outcome: Omit<AnsweredOutcome, "chase" | "redirects" | "request" | "users">;
+  let redirects: CoverRedirect[] = [];
   let users: DirectoryUser[];
   try {
     const job = await lockJob(connection, seen.jobId);
@@ -200,6 +204,13 @@ export async function respondDecision(connection: Connection, context: RespondCo
     if (input.nextStep !== null) {
       const creator = input.nextStepOwner === null ? await findCreator(connection, parties, users) : null;
       owner = resolveNextStepOwner(input.nextStepOwner, users, creator);
+      // Rule 1 and 2 (notes/m2): a next step handed to somebody who is away goes to their cover, now.
+      if (owner.kind === "user" && owner.userId !== null) {
+        const plan = await coverForSend(connection, [owner.userId], { capability: "respondToDecision", senderUserId: actor.kind === "user" ? actor.userId : null, type: "decision_request" }, now);
+        const coverUser = plan.redirects[0]?.toUserId == null ? undefined : users.find((user) => user.userId === plan.redirects[0].toUserId);
+        redirects = plan.redirects;
+        if (coverUser) owner = ownerOf(coverUser);
+      }
       schedule = followUpSchedule(request, "next_step", now, holidays);
       const policy = await getPolicy(connection, NEXT_STEP_POLICY, now.getTime());
       chased = policy === null || policy.active;
@@ -267,6 +278,9 @@ export async function respondDecision(connection: Connection, context: RespondCo
         assignedTo = owner.name;
         assignedToUserId = owner.userId;
       }
+    }
+    for (const redirect of redirects.filter((entry) => entry.toName !== null)) {
+      await insertJobEvent(connection, { createdBy: actor.name, eventType: "comment", jobId: job.jobId, text: `The next step goes to ${redirect.toName} instead of ${redirect.fromName}. ${redirect.coverLine}` });
     }
     await insertJobEvent(connection, { createdBy: actor.name, eventType: "decision", jobId: job.jobId, text: decisionEventText(decision, owner?.name ?? null) });
 
@@ -346,5 +360,5 @@ export async function respondDecision(connection: Connection, context: RespondCo
   const chase = announce ? await (announce as () => Promise<EscalationRow>)() : null;
   const request = await getRequestRow(connection, input.requestId);
   if (!request) throw new Error(`decision request ${input.requestId} is not there after its commit`);
-  return { ...outcome, chase, request, users };
+  return { ...outcome, chase, redirects, request, users };
 }

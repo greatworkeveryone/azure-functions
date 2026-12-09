@@ -6,7 +6,7 @@
 import type { Connection } from "tedious";
 import { todayInDarwin } from "../darwinDate";
 import { holidaysFromEnv, type Holidays } from "../escalation/businessTime";
-import { detectAbsences } from "./absence";
+import { detectAbsences, type StillOut } from "./absence";
 import { accessLoggingOn, inactivityDays } from "./config";
 import { latestActionsByItem } from "./coverActionStore";
 import { loadInventory } from "./inventory";
@@ -23,6 +23,7 @@ export interface LiveView {
   items: CoverItem[];
   plan: Plan;
   state: CoverState;
+  stillOut: StillOut[];
   today: string;
 }
 
@@ -35,6 +36,9 @@ export interface ViewOptions {
 /** Who is away, without the work waiting on them: enough to ask whether one person is back. */
 export interface Absences {
   absent: AbsentPerson[];
+  /** Leave ended but not signed in since: counts as away for new work, is never moved by the timer. */
+  stillOut: StillOut[];
+  signInTracking: boolean;
   context: CoverContext;
   holidays: Holidays;
   inactivityAvailable: boolean;
@@ -61,7 +65,7 @@ export async function loadAbsences(connection: Connection, options: ViewOptions 
     today,
   });
   const context: CoverContext = {
-    absentIds: new Set(detection.absent.map((person) => person.userId)),
+    absentIds: new Set([...detection.absent.map((person) => person.userId), ...detection.stillOut.map((person) => person.userId)]),
     delegates: state.delegates,
     directory: state.directory,
     dormantIds: new Set(detection.dormantIds),
@@ -69,11 +73,11 @@ export async function loadAbsences(connection: Connection, options: ViewOptions 
     moneyFacts: state.facts,
     today,
   };
-  return { absent: detection.absent, context, holidays, inactivityAvailable: detection.inactivityAvailable, inactivityReason: detection.inactivityReason, now, state, today };
+  return { absent: detection.absent, context, holidays, inactivityAvailable: detection.inactivityAvailable, inactivityReason: detection.inactivityReason, now, signInTracking: detection.signInTracking, state, stillOut: detection.stillOut, today };
 }
 
 export async function loadLiveView(connection: Connection, options: ViewOptions = {}): Promise<LiveView> {
-  const { absent, context, holidays, inactivityAvailable, inactivityReason, now, state, today } = await loadAbsences(connection, options);
+  const { absent, context, holidays, inactivityAvailable, inactivityReason, now, state, stillOut, today } = await loadAbsences(connection, options);
   const items =
     absent.length === 0
       ? []
@@ -86,5 +90,5 @@ export async function loadLiveView(connection: Connection, options: ViewOptions 
         });
   const latest = items.length === 0 ? new Map() : await latestActionsByItem(connection);
   const plan = planCover({ absent, context, items, latest });
-  return { absent, context, holidays, inactivityAvailable, inactivityReason, items, plan, state, today };
+  return { absent, context, holidays, inactivityAvailable, inactivityReason, items, plan, state, stillOut, today };
 }
