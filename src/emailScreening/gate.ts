@@ -2,8 +2,9 @@
 // Used by the promote-to-quote, promote-to-invoice and record-director-decision handlers. With the
 // emailScreening flag off it returns null at once and touches nothing, so those handlers behave exactly as
 // they did. With it on: if the email has no screening yet, the plain-code rules run now (no model), and the
-// result is stored; if the check itself cannot run, the action is allowed and the problem logged, because a
-// broken screening step must never stop the office working. A danger result with no override for that very
+// result is stored; if the check itself cannot run, the action is refused with a 503 and the problem logged
+// at error level, because a money action must not slip past a check nobody could read (only a flag that
+// cannot be read counts as off, as everywhere). A danger result with no override for that very
 // screening returns a 422 with a plain message; an override covers the screening it was made against.
 
 import type { Connection } from "tedious";
@@ -14,16 +15,20 @@ import { screen } from "./screen";
 import { insertScreening, latestScreenings, loadEmailForScreening, overridesFor, type StoredScreening } from "./store";
 import type { Finding } from "./types";
 
-export interface ScreeningRefusal {
-  body: {
-    code: "email_screening_danger";
-    emailId: number;
-    error: string;
-    reasons: { advice: string; code: string; title: string }[];
-    screeningId: number;
-  };
-  status: 422;
-}
+export const SCREENING_UNAVAILABLE_MESSAGE = "We couldn't check this email for risk just now. Try again in a minute.";
+
+export type ScreeningRefusal =
+  | {
+      body: {
+        code: "email_screening_danger";
+        emailId: number;
+        error: string;
+        reasons: { advice: string; code: string; title: string }[];
+        screeningId: number;
+      };
+      status: 422;
+    }
+  | { body: { code: "email_screening_unavailable"; error: string }; status: 503 };
 
 function reasonsOf(findings: readonly Finding[]) {
   return findings
@@ -44,9 +49,10 @@ async function latestOrScreenNow(connection: Connection, emailId: number): Promi
 }
 
 /** Null to go ahead; a refusal to answer with. Never throws. */
-export async function emailScreeningRefusal(connection: Connection, emailId: number, warn: (message: string) => void = () => undefined): Promise<ScreeningRefusal | null> {
+export async function emailScreeningRefusal(connection: Connection, emailId: number, logError: (message: string) => void = () => undefined): Promise<ScreeningRefusal | null> {
+  // The flag read answers false when it cannot be read (it never throws): that counts as off.
+  if (!(await screeningEnabled(connection))) return null;
   try {
-    if (!(await screeningEnabled(connection))) return null;
     const screening = await latestOrScreenNow(connection, emailId);
     if (screening === null || screening.level !== "danger") return null;
     const overrides = await overridesFor(connection, [screening.screeningId]);
@@ -62,7 +68,7 @@ export async function emailScreeningRefusal(connection: Connection, emailId: num
       status: 422,
     };
   } catch (error) {
-    warn(`email screening gate could not run for email ${emailId}: ${error instanceof Error ? error.message.slice(0, 160) : "error"}`);
-    return null;
+    logError(`email screening gate could not run for email ${emailId}: ${error instanceof Error ? error.message.slice(0, 160) : "error"}`);
+    return { body: { code: "email_screening_unavailable", error: SCREENING_UNAVAILABLE_MESSAGE }, status: 503 };
   }
 }

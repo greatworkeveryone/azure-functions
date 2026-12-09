@@ -48,7 +48,7 @@ describe("emailScreeningRefusal", () => {
     const refusal = await emailScreeningRefusal(connection, 5);
     expect(refusal?.status).toBe(422);
     expect(refusal?.body).toMatchObject({ code: "email_screening_danger", emailId: 5, screeningId: 9 });
-    expect(refusal?.body.reasons).toEqual([{ advice: expect.stringContaining("phone"), code: "sender_homoglyph", title: expect.stringContaining("look like one we know") }]);
+    expect((refusal?.body as any).reasons).toEqual([{ advice: expect.stringContaining("phone"), code: "sender_homoglyph", title: expect.stringContaining("look like one we know") }]);
     expect(refusal?.body.error).toMatch(/manager/i);
   });
 
@@ -64,7 +64,7 @@ describe("emailScreeningRefusal", () => {
       email: [{ AIParsedData: null, AttachmentBlobs: JSON.stringify(["emails/x/invoice.pdf.exe"]), AuthenticationResults: null, Body: "hi", EmailID: 5, FromAddress: "a@x.example", FromName: null, SenderAuthenticated: false, Source: "graph", Subject: "s" }],
     });
     const refusal = await emailScreeningRefusal(connection, 5);
-    expect(refusal?.body.screeningId).toBe(77);
+    expect((refusal?.body as any).screeningId).toBe(77);
     const insert = db.executeQuery.mock.calls.find((c) => /INSERT INTO dbo\.EmailScreenings/.test(String(c[1])))!;
     const params = Object.fromEntries((insert[2] as { name: string; value: unknown }[]).map((p) => [p.name, p.value]));
     expect(params).toMatchObject({ Level: "danger", ScreenedBy: "gate", ToneStatus: "skipped", PromptVersion: null });
@@ -76,13 +76,19 @@ describe("emailScreeningRefusal", () => {
     expect(db.executeQuery.mock.calls.some((c) => /INSERT INTO dbo\.EmailScreenings/.test(String(c[1])))).toBe(true);
   });
 
-  it("allows the action and warns when the check itself cannot run", async () => {
+  it("refuses with 503 and a plain message, logging an error, when the check itself cannot run", async () => {
     db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
       if (/FROM dbo\.FeatureFlags/.test(sql)) return [{ FeatureKey: "emailScreening", RoleName: "director", Visibility: "enabled" }];
       throw new Error("Invalid object name 'dbo.EmailScreenings'");
     });
-    const warn = jest.fn();
-    expect(await emailScreeningRefusal(connection, 5, warn)).toBeNull();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("email 5"));
+    const logError = jest.fn();
+    const refusal = await emailScreeningRefusal(connection, 5, logError);
+    expect(refusal).toEqual({ body: { code: "email_screening_unavailable", error: "We couldn't check this email for risk just now. Try again in a minute." }, status: 503 });
+    expect(logError).toHaveBeenCalledWith(expect.stringContaining("email 5"));
+  });
+
+  it("lets the action through when the flag cannot be read: that counts as off", async () => {
+    db.executeQuery.mockRejectedValue(new Error("timeout"));
+    expect(await emailScreeningRefusal(connection, 5)).toBeNull();
   });
 });

@@ -34,6 +34,18 @@ Every rule has unit tests, including evasions (`src/emailScreening/*.test.ts`).
 - **A sender using the organisation's own real domain** with a correct internal stamp: that is trusted by design (Exchange stamps internal mail; outsiders cannot forge it).
 - SPF, DKIM and DMARC come from the Authentication-Results header Exchange writes. If the header is missing the email is "not checked", which is a caution, not a pass.
 
+## Limits cannot hide a finding
+
+Rules read at most 200,000 characters of body (the first 180,000 and the last 20,000, so padding in the middle or the front does not push a request out of sight), examine 60 links in full, give every one of the first 500 links the cheap danger checks (text against address, raw IP, `@` in the address, `javascript:`/`data:`, look-alike host), and keep 25 findings. Only caution-or-worse findings count toward a limit. Reaching any limit adds a `screening_limit_reached` caution ("too long or has too many links for us to check all of it"), which is danger when a bank-details change or a code request is also found. Rules version `screening-rules@2`.
+
+## Header facts cannot crowd out the verdict
+
+With `EMAIL_SCREENING_HEADERS=true`, DKIM `d=` values are kept only if they are valid host names of at most 253 characters (anything else is dropped), at most 20 signatures are read, and each extra line and all extra lines together (about 400 characters) are capped. The stored Authentication-Results text is never shortened to make room; the extra lines are what is dropped, whole lines only (`src/email/headerFacts.ts`).
+
+## When screening cannot run
+
+With the flag on, if the money gate cannot read or run the screening (a missing table, a database error), the action is refused with a 503 and "We couldn't check this email for risk just now. Try again in a minute.", logged at error level. A money action never slips through unchecked. Only the flag being off, or the flag itself being unreadable (which counts as off, as for every feature), lets the action through.
+
 ## How it cannot be prompt-injected
 
 1. **The model is optional and only adds.** Rules run first and decide the level. The model's tone labels can add a caution, or a danger beside another warning, and nothing it says can remove a finding or lower a level (`screen.ts`, tested with a model that always answers "clear").
@@ -52,7 +64,7 @@ Every rule has unit tests, including evasions (`src/emailScreening/*.test.ts`).
 
 ## Operating it
 
-- Apply migration 213 before deploying the build and before enabling the flag. Without it the Incoming page shows "not screened" and the money guard logs a warning and lets actions through.
+- Apply migration 213 before deploying the build and before enabling the flag. Without it the Incoming page shows "not screened", and with the flag on the money guard refuses with a 503 (logged as an error) until it is applied.
 - Enable the `emailScreening` flag for a role in Admin → Features. The backend treats "enabled for any role" as on, for everyone.
 - Set `EMAIL_SCREENING_HEADERS=true` first if reply-to and encryption checks are wanted; it applies to mail that arrives afterwards.
 - List `email_screening_tone` in `AI_PURPOSES_ENABLED` (and have `AI_ENABLED=true`) to turn the tone read on. Leave it off and screening runs on plain code.

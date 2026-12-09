@@ -132,10 +132,23 @@ describe.each([
     expect((await act()).status).toBe(200);
   });
 
-  it("is not stopped by a screening step that cannot run", async () => {
+  it("refuses with 503 and a plain message when the screening step cannot run, writing nothing and logging an error", async () => {
     db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
       if (/EmailScreening/.test(sql)) throw new Error("Invalid object name");
       return [FLAG_ON, ...happy].find((r) => r.match.test(sql))?.rows ?? [];
+    });
+    const res = await act();
+    expect(res.status).toBe(503);
+    expect(res.jsonBody).toEqual({ code: "email_screening_unavailable", error: "We couldn't check this email for risk just now. Try again in a minute." });
+    expect(ran(INSERT)).toBe(false);
+    expect(db.beginTransaction).not.toHaveBeenCalled();
+    expect(ctx.error).toHaveBeenCalledWith(expect.stringContaining("email 42"));
+  });
+
+  it("still goes ahead when the flag table itself cannot be read (the flag counts as off)", async () => {
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+      if (/FROM dbo\.FeatureFlags/.test(sql)) throw new Error("timeout");
+      return happy.find((r) => r.match.test(sql))?.rows ?? [];
     });
     expect((await act()).status).toBe(200);
   });
@@ -158,6 +171,18 @@ describe("recordEmailQuoteDecision", () => {
     const ledger = db.executeQuery.mock.calls.filter((c: unknown[]) => /INSERT INTO dbo\.DecisionLedger/.test(String(c[1])));
     expect(ledger).toHaveLength(1);
     expect(JSON.stringify(ledger[0][2])).toContain("email_screening_danger");
+  });
+
+  it("refuses with 503 when the screening step cannot run, changing nothing", async () => {
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+      if (/EmailScreening/.test(sql)) throw new Error("Invalid object name");
+      return [FLAG_ON, ...DECISION].find((r) => r.match.test(sql))?.rows ?? [];
+    });
+    const res = await decide();
+    expect(res.status).toBe(503);
+    expect(res.jsonBody.code).toBe("email_screening_unavailable");
+    expect(ran(/UPDATE Quotes/)).toBe(false);
+    expect(ran(/UPDATE Emails/)).toBe(false);
   });
 
   it("goes ahead after a manager's override", async () => {

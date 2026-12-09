@@ -428,7 +428,7 @@ export async function promoteEmailToQuote(
       return { status: 404, jsonBody: { error: "Email not found" } };
     }
     // U4: a dangerous email takes no money action until a manager has approved it with a reason (off unless the emailScreening flag is on).
-    const screened = await emailScreeningRefusal(connection, EmailID, (message) => context.warn(message));
+    const screened = await emailScreeningRefusal(connection, EmailID, (message) => context.error(message));
     if (screened) return { status: screened.status, jsonBody: screened.body };
     // SECS-02: mail that cannot be tied to the contractor needs the promoter's say-so, kept on the quote.
     const sender = assessSender(email, await contractorAddressOf(connection, typeof ContractorID === "number" ? ContractorID : null));
@@ -837,7 +837,7 @@ export async function promoteEmailToInvoice(
     );
     if (!senderRows[0]) return { status: 404, jsonBody: { error: "Email not found" } };
     // U4: as for a quote, a dangerous email needs a manager's approval first.
-    const screened = await emailScreeningRefusal(connection, EmailID, (message) => context.warn(message));
+    const screened = await emailScreeningRefusal(connection, EmailID, (message) => context.error(message));
     if (screened) return { status: screened.status, jsonBody: screened.body };
     const sender = assessSender(senderRows[0], await contractorAddressOf(connection, contractor.id as number | null));
     if (sender.check !== "verified" && confirmUnverifiedSender !== true) {
@@ -1225,9 +1225,9 @@ export async function recordEmailQuoteDecision(
     );
     if (emailRows.length === 0) return { status: 404, jsonBody: { error: "Email not found" } };
     // U4: a dangerous email cannot stand as a director's decision until a manager has approved it; the refusal is ledgered like any other.
-    const screened = await emailScreeningRefusal(conn, EmailID, (message) => context.warn(message));
+    const screened = await emailScreeningRefusal(conn, EmailID, (message) => context.error(message));
     if (screened) {
-      await recordRefusal(conn, operator, { id: QuoteID, type: "quote" }, { attempted, code: "email_screening_danger", message: screened.body.error }, (emailRows[0].MatchedJobID as number | null | undefined) ?? null);
+      await recordRefusal(conn, operator, { id: QuoteID, type: "quote" }, { attempted, code: screened.body.code, message: screened.body.error }, (emailRows[0].MatchedJobID as number | null | undefined) ?? null);
       return { status: screened.status, jsonBody: screened.body };
     }
     const sender = ((emailRows[0].FromAddress as string | null) ?? "").trim().toLowerCase();
