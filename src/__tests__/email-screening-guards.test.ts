@@ -144,6 +144,24 @@ describe("screening cannot reach anything that sends or fetches", () => {
     expect([...entry.packages].filter((pkg) => !ALLOWED_PACKAGES.has(pkg))).toEqual([]);
   });
 
+  // The walk above follows imports written as plain strings. An import whose path is computed
+  // (import(name), require(name), import(`./${x}`)) would be invisible to it, so none may exist in
+  // anything screening reaches.
+  const computed = /\b(?:import|require)\(\s*(?!["'][^"'`]*["']\s*\))/;
+  it("nothing screening reaches loads a module by a computed path", () => {
+    const offenders = [...entry.files].filter((file) => computed.test(read(file))).map(rel);
+    // The one reviewed case: the AI registry loads every file in ai/purposes by listing the folder.
+    expect(offenders).toEqual(["ai/registry.ts"]);
+  });
+
+  it("the purpose files the registry loads by folder listing reach nothing forbidden either", () => {
+    const purposes = closure(sourceFiles(join(SRC, "ai", "purposes")));
+    const files = [...purposes.files].map(rel);
+    expect(files.filter((file) => FORBIDDEN.some((pattern) => pattern.test(file)))).toEqual([]);
+    for (const file of files.filter((each) => each in REVIEWED_OUTBOUND)) expect(ALLOWED_REACH).toContain(file);
+    expect([...purposes.files].filter((file) => computed.test(read(file))).map(rel).filter((file) => file !== "ai/registry.ts")).toEqual([]);
+  });
+
   it("the screening files themselves hold no outbound primitive at all", () => {
     expect([...SCREENING_CORE, ...SCREENING_ENTRY].filter(isOutboundCapable).map(rel)).toEqual([]);
   });
