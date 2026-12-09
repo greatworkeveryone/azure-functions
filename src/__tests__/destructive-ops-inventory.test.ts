@@ -38,6 +38,7 @@ function matchesPerFile(pattern: RegExp): Map<string, string[]> {
 const REVIEWED_TIMERS: Record<string, string> = {
   absenceCoverTimer: "absenceCoverTimer.ts — selects positively (people away today and exactly their open jobs, pending decision requests, live escalations aimed at them, quotes awaiting approval, assigned emails); changes who has an item only through the item's own columns and history (Jobs.AssignedTo and its assignment_change event, JobDecisionRequests.DecisionMakers, Escalations.TargetUserId, Emails.AssignedToUserId), each in one transaction with its append-only dbo.CoverActions row; approves, answers and deletes nothing; off unless ABSENCE_COVER_ENABLED is \"true\", ABSENCE_COVER_DRY_RUN writes suggested rows only (AW1)",
   parseEmailsTimer: "parseEmails.ts — writes Emails.AI* columns only",
+  emailScreeningTimer: "emailScreeningTimer.ts — selects recent emails that have no completed screening (positive: ReceivedAt window, NOT EXISTS a finished dbo.EmailScreenings row, under three failed attempts); only ever INSERTs into the append-only dbo.EmailScreenings; reads Emails and the contractor, tenant and staff tables; sends, forwards, deletes and updates nothing, opens no link; does nothing unless the emailScreening feature flag is enabled for some role (U4)",
   parseEmailsDailyRetry: "parseEmails.ts — Graph mail sync + AI parse retry",
   tenancyCpiSyncTimer: "tenancyCpiSyncTimer.ts — CPI rows it owns",
   timesheetSyncTimer: "timesheetSyncTimer.ts — stamps Timesheets.SentToMyobDate",

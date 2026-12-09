@@ -49,6 +49,7 @@ import { escapeLikePattern } from "../searchUtils";
 import { replyDecisionMessage, replyStatesDecision } from "../email/reply-decision";
 import { errorMessage } from "../errorMessage";
 import { isUniqueViolation } from "../sqlErrors";
+import { emailScreeningRefusal } from "../emailScreening/gate";
 
 // Server-generated email-attachment blobs land under emails/{messageId}/...
 // where {messageId} is a sanitised, URL-safe slug. Used to reject ingest /
@@ -426,6 +427,9 @@ export async function promoteEmailToQuote(
     if (!email) {
       return { status: 404, jsonBody: { error: "Email not found" } };
     }
+    // U4: a dangerous email takes no money action until a manager has approved it with a reason (off unless the emailScreening flag is on).
+    const screened = await emailScreeningRefusal(connection, EmailID, (message) => context.warn(message));
+    if (screened) return { status: screened.status, jsonBody: screened.body };
     // SECS-02: mail that cannot be tied to the contractor needs the promoter's say-so, kept on the quote.
     const sender = assessSender(email, await contractorAddressOf(connection, typeof ContractorID === "number" ? ContractorID : null));
     if (sender.check !== "verified" && confirmUnverifiedSender !== true) {
@@ -832,6 +836,9 @@ export async function promoteEmailToInvoice(
       [{ name: "Id", type: TYPES.Int, value: EmailID }],
     );
     if (!senderRows[0]) return { status: 404, jsonBody: { error: "Email not found" } };
+    // U4: as for a quote, a dangerous email needs a manager's approval first.
+    const screened = await emailScreeningRefusal(connection, EmailID, (message) => context.warn(message));
+    if (screened) return { status: screened.status, jsonBody: screened.body };
     const sender = assessSender(senderRows[0], await contractorAddressOf(connection, contractor.id as number | null));
     if (sender.check !== "verified" && confirmUnverifiedSender !== true) {
       return { status: 422, jsonBody: senderRefusalBody(sender) };
@@ -1217,6 +1224,12 @@ export async function recordEmailQuoteDecision(
       [{ name: "Id", type: TYPES.Int, value: EmailID }],
     );
     if (emailRows.length === 0) return { status: 404, jsonBody: { error: "Email not found" } };
+    // U4: a dangerous email cannot stand as a director's decision until a manager has approved it; the refusal is ledgered like any other.
+    const screened = await emailScreeningRefusal(conn, EmailID, (message) => context.warn(message));
+    if (screened) {
+      await recordRefusal(conn, operator, { id: QuoteID, type: "quote" }, { attempted, code: "email_screening_danger", message: screened.body.error }, (emailRows[0].MatchedJobID as number | null | undefined) ?? null);
+      return { status: screened.status, jsonBody: screened.body };
+    }
     const sender = ((emailRows[0].FromAddress as string | null) ?? "").trim().toLowerCase();
     const handled = alreadyHandledResponse(emailRows[0].Status as string | null);
     if (handled) return handled;

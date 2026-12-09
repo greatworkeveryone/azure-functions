@@ -12,6 +12,7 @@
 
 import { isStaging, logStagingEmailSkipped, syntheticStagingId } from "./config/stagingGuard";
 import { assessSenderAuth, type MessageHeader } from "./email/sender-auth";
+import { headerFactLines, withHeaderFacts } from "./email/headerFacts";
 import { replyHeaders } from "./inboundTriage/messageIds";
 import { assertMayLeave, type EgressSubject } from "./test-data";
 import { bytesMatchMediaType, isAllowedContentType, MAX_SIZE_BYTES, normaliseMediaType } from "./upload-constants";
@@ -447,7 +448,7 @@ async function toGraphEmail(m: any, mailbox: string, token: string): Promise<Gra
     bodyContent: m.body?.content ?? null,
     receivedAt: m.receivedDateTime ?? null,
     attachmentBlobNames,
-    authenticationResults: auth.summary,
+    authenticationResults: withHeaderFacts(auth.summary, headerFactLines(headers)),
     senderAuthenticated: auth.authenticated,
   };
 }

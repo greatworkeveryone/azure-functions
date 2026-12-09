@@ -31,7 +31,7 @@ const VISIBILITIES = ["enabled", "preview", "hidden"] as const;
 const ROLE_NAMES: readonly string[] = Object.values(AppRole);
 const FEATURE_KEYS = [
   "absenceCover", "activity", "aiAssist", "aiDocumentExtraction", "assets", "comms", "complianceReport",
-  "contractorSuggestions", "decisionJobs", "directorsDesk", "documentation", "emailBroadcast", "emailSending", "escalations",
+  "contractorSuggestions", "decisionJobs", "directorsDesk", "documentation", "emailBroadcast", "emailScreening", "emailSending", "escalations",
   "finance", "flaggedIncoming", "guidedHelp", "inboundTriage", "incoming", "inspectionCapture", "inspectionJobSuggestions", "inspections", "jobs", "keys",
   "leaseEvents", "libraryAsk", "maintenance", "maintenanceSpendReport", "majorEvents", "offlineInspections", "payroll", "procedures",
   "quotes", "recurringFaults", "rentReviews", "teamsAlerts", "tenancySchedule",

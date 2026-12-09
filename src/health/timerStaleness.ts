@@ -15,6 +15,7 @@ export const MAX_GAP_MINUTES: Record<TimerName, number> = {
   accessReportTimer: 2 * DAY,
   commsSendTimer: 10 * MIN,
   digestTimer: 4 * DAY, // Sunday to Thursday nights: Thursday to Sunday is 3 days
+  emailScreeningTimer: 10 * MIN,
   escalationSweepTimer: 2 * HOUR,
   leaseEventsGeneratorTimer: 2 * DAY,
   ledgerVerifyTimer: 2 * DAY,
