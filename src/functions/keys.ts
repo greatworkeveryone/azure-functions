@@ -32,6 +32,7 @@ import { analyseFile, runKeyImport } from "../keyImport/store";
 import { countKeyRows } from "../keyImport/analyse";
 import { syncKeyLostReportedStandalone } from "../keyPlannerSync";
 import { rollbackQuietly, rowVersionHex } from "../tenancyScheduleWrite";
+import { fieldChecks, firstTooLong, KEY_LIMITS } from "../fieldLimits";
 import { showTestParam, testFlagForCreate } from "../test-data";
 
 const BULK_CREATE_ROLES = [AppRole.ADMIN, AppRole.DIRECTOR, AppRole.FACILITIES_APPROVAL] as const;
@@ -403,6 +404,18 @@ async function createKey(
     if (!KEY_NUMBER_PATTERN.test(keyNumber)) {
       return { status: 400, jsonBody: { error: KEY_NUMBER_RULE, code: "KEY_NUMBER_INVALID" } };
     }
+    if (ItemType != null && !(ITEM_TYPES as readonly string[]).includes(ItemType)) {
+      return { status: 400, jsonBody: { code: "FIELD_INVALID", error: `ItemType must be one of: ${ITEM_TYPES.join(", ")}.`, field: "ItemType" } };
+    }
+    if (Registration != null && !(REGISTRATIONS as readonly string[]).includes(Registration)) {
+      return { status: 400, jsonBody: { code: "FIELD_INVALID", error: `Registration must be one of: ${REGISTRATIONS.join(", ")}.`, field: "Registration" } };
+    }
+    const longKey = firstTooLong([
+      ["KeyNumber", keyNumber, KEY_LIMITS.KeyNumber], ["Level", Level, KEY_LIMITS.Level], ["SubType", SubType, KEY_LIMITS.SubType],
+      ["Description", Description, KEY_LIMITS.Description], ["StorageLocation", StorageLocation, KEY_LIMITS.StorageLocation],
+      ["PhotoBlobUrl", PhotoBlobUrl, KEY_LIMITS.PhotoBlobUrl],
+    ]);
+    if (longKey) return { status: 400, jsonBody: longKey };
 
     // D9: admins and directors may create a test key; an admin's "[TEST]" description does too.
     const testFlag = await testFlagForCreate(request, body?.IsTest, Description);
@@ -542,6 +555,11 @@ async function updateKey(
     if (body.Description !== undefined && !hasText(body.Description)) {
       return { status: 400, jsonBody: { error: "Description required" } };
     }
+    if (body.Registration != null && !(REGISTRATIONS as readonly string[]).includes(body.Registration)) {
+      return { status: 400, jsonBody: { code: "FIELD_INVALID", error: `Registration must be one of: ${REGISTRATIONS.join(", ")}.`, field: "Registration" } };
+    }
+    const longKey = firstTooLong(fieldChecks(body, { Description: KEY_LIMITS.Description, Level: KEY_LIMITS.Level, PhotoBlobUrl: KEY_LIMITS.PhotoBlobUrl, StorageLocation: KEY_LIMITS.StorageLocation, SubType: KEY_LIMITS.SubType }));
+    if (longKey) return { status: 400, jsonBody: longKey };
     const changes = EDITABLE_KEY_COLUMNS.filter(({ column }) => body[column] !== undefined);
 
     connection = await createRequestConnection(token);
@@ -952,6 +970,11 @@ async function checkoutKeys(
     if (!CheckedOutTo || !ExpectedReturnAt) {
       return { status: 400, jsonBody: { error: "CheckedOutTo, ExpectedReturnAt required" } };
     }
+    const longCheckout = firstTooLong([
+      ["CheckedOutTo", CheckedOutTo, KEY_LIMITS.CheckedOutTo], ["Notes", Notes, KEY_LIMITS.Notes],
+      ["StorageLocation", StorageLocation, KEY_LIMITS.StorageLocation], ["CheckOutPhotoBlobUrl", CheckOutPhotoBlobUrl, KEY_LIMITS.CheckOutPhotoBlobUrl],
+    ]);
+    if (longCheckout) return { status: 400, jsonBody: longCheckout };
     // Bound as DateTime2: a free-text string would be read in the session language (01/02 = 2 Jan).
     const expectedReturnAt = parseIsoDateTime(ExpectedReturnAt);
     if (!expectedReturnAt) {
@@ -1148,6 +1171,10 @@ async function checkinKeys(
     if (!CheckInPhotoBlobUrl) {
       return { status: 400, jsonBody: { error: "CheckInPhotoBlobUrl required" } };
     }
+    const longCheckin = firstTooLong([
+      ["CheckInPhotoBlobUrl", CheckInPhotoBlobUrl, KEY_LIMITS.CheckInPhotoBlobUrl], ["StorageLocation", StorageLocation, KEY_LIMITS.StorageLocation],
+    ]);
+    if (longCheckin) return { status: 400, jsonBody: longCheckin };
 
     connection = await createRequestConnection(token);
     const conn = connection;

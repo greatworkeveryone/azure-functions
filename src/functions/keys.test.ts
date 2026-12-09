@@ -210,3 +210,38 @@ describe("createKey key number", () => {
     expect((insert[2] as { name: string; value: unknown }[]).find((p) => p.name === "KeyNumber")?.value).toBe("L2-01/A_b.c");
   });
 });
+
+describe("column lengths are checked before any SQL (P6-2)", () => {
+  const handlers = { checkinKeys: registered("checkinKeys"), checkoutKeys: registered("checkoutKeys"), createKey: registered("createKey"), updateKey: registered("updateKey") };
+  const long = (n: number) => "x".repeat(n);
+  const expect400 = (res: { status?: number; jsonBody?: any }, field: string) => {
+    expect(res.status).toBe(400);
+    expect(res.jsonBody).toMatchObject({ code: "FIELD_TOO_LONG", field });
+    expect(res.jsonBody.error).toContain(field);
+    expect(db.executeQuery).not.toHaveBeenCalled();
+  };
+
+  it("createKey names the field", async () => {
+    const create = handlers.createKey;
+    expect400(await create(json({ BuildingId: 1, Description: long(201), KeyNumber: "K1" }), ctx), "Description");
+    expect400(await create(json({ BuildingId: 1, Description: "d", KeyNumber: "K1", StorageLocation: long(201) }), ctx), "StorageLocation");
+  });
+
+  it("createKey refuses an item type or registration the table does not know", async () => {
+    const res = await handlers.createKey(json({ BuildingId: 1, Description: "d", ItemType: "fob", KeyNumber: "K1" }), ctx);
+    expect(res.status).toBe(400);
+    expect(res.jsonBody.field).toBe("ItemType");
+  });
+
+  it("updateKey names the field", async () => {
+    expect400(await handlers.updateKey(json({ Id: 1, Level: long(51), rowVersion: "0000000000000001" }), ctx), "Level");
+  });
+
+  it("checkoutKeys names a handover note over 500", async () => {
+    expect400(await handlers.checkoutKeys(json({ CheckedOutTo: "Sam", ExpectedReturnAt: "2026-02-01T10:00:00.000Z", KeyIds: [1], Notes: long(501) }), ctx), "Notes");
+  });
+
+  it("checkinKeys names a storage location over 200", async () => {
+    expect400(await handlers.checkinKeys(json({ CheckInPhotoBlobUrl: "p", CheckoutIds: [1], StorageLocation: long(201) }), ctx), "StorageLocation");
+  });
+});
