@@ -47,6 +47,7 @@ import {
   type RemovedRoom,
 } from "../inspectionRemovalLedger";
 import { assertPointTextLength, OpRefusal } from "../inspectionLimits";
+import { assertNoTextConflict, hasTextBase } from "../inspectionTextConflict";
 import { isBatchLevelError, MAX_OP_ID_LENGTH, OP_ID_TOO_LONG_REASON } from "../inspectionOpErrors";
 import {
   composeGroupTitle,
@@ -678,6 +679,9 @@ async function createInspection(
 // Body: { inspectionId, baseRevision?, ops: QueuedOp[] }
 // Applies a batch transactionally. Each op carries a UUID; replays are no-ops.
 
+const isTextEdit = (op: any): boolean => op?.type === "updatePoint" || op?.type === "updateRoom" || op?.type === "updateInspection";
+const hasBase = (op: any): boolean => hasTextBase(op?.baseDescription) || hasTextBase(op?.baseTitle) || Boolean(op?.base && (hasTextBase(op.base.name) || hasTextBase(op.base.description)));
+
 interface ClientOp {
   createdAt: string;
   id: string;
@@ -744,6 +748,8 @@ export async function applyInspectionOps(
     await beginTransaction(connection);
     const applied: string[] = [];
     const rejected: { id: string; reason: string }[] = [];
+    // Text edits from an older client carry no base text, so they cannot be checked against someone else's change.
+    let unversionedTextEdits = 0;
     // Resolved on first use (a point removal), once per batch: most batches never need it.
     let ledgerActor: LedgerActor | null = null;
     const loadLedgerActor = async (conn: any): Promise<LedgerActor> => {
@@ -816,6 +822,8 @@ export async function applyInspectionOps(
           continue;
         }
 
+        if (isTextEdit(queued.op) && !hasBase(queued.op)) unversionedTextEdits++;
+
         // Per-op savepoint: a half-applied multi-statement op (e.g. addLevel or
         // linkRooms) rolls back to here — leaving earlier successful ops intact —
         // instead of committing torn state with the rest of the batch.
@@ -851,6 +859,7 @@ export async function applyInspectionOps(
         }
       }
 
+      if (unversionedTextEdits > 0) context.log(`applyInspectionOps: ${unversionedTextEdits} text edit(s) without a base accepted (old client)`);
       const revision = await bumpRevision(connection, inspectionId);
       await commitTransaction(connection);
       return { status: 200, jsonBody: { applied, rejected: rejected.length > 0 ? rejected : undefined, revision } };
@@ -991,6 +1000,12 @@ async function applyOne(
       if (title !== null && title.length > 200) {
         throw new Error("updateInspection: title exceeds 200 characters");
       }
+      if (hasTextBase(op.baseTitle)) {
+        const stored = await executeQuery(connection, `SELECT Title FROM dbo.Inspections WHERE Id = @InspectionId`, [
+          { name: "InspectionId", type: TYPES.Int, value: inspectionId },
+        ]);
+        if (stored.length > 0) assertNoTextConflict(op.baseTitle, stored[0].Title, title);
+      }
       await executeQuery(
         connection,
         `UPDATE dbo.Inspections SET Title = @Title WHERE Id = @InspectionId`,
@@ -1127,6 +1142,22 @@ async function applyOne(
         params.push({ name: "Description", type: TYPES.NVarChar, value: op.patch.description ?? null });
       }
       if (fields.length === 0) return;
+      if (op.base && (hasTextBase(op.base.name) || hasTextBase(op.base.description))) {
+        const stored = await executeQuery(
+          connection,
+          `SELECT r.Name, r.Description FROM dbo.InspectionRooms r
+           JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
+           WHERE r.Id = @RoomId AND l.InspectionId = @InspectionId`,
+          [
+            { name: "RoomId",       type: TYPES.NVarChar, value: op.roomId },
+            { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+          ],
+        );
+        if (stored.length > 0) {
+          if (op.patch?.name !== undefined) assertNoTextConflict(op.base.name, stored[0].Name, op.patch.name);
+          if (op.patch?.description !== undefined) assertNoTextConflict(op.base.description, stored[0].Description, op.patch.description);
+        }
+      }
       // Scope the UPDATE to the caller's inspection. Without this an op
       // forged on the client could rename a room belonging to another
       // inspection just by knowing/guessing its UUID. JOIN through
@@ -1299,6 +1330,20 @@ async function applyOne(
         throw new Error("updatePoint requires patch.description");
       }
       assertPointTextLength(op.patch.description, "updatePoint");
+      if (hasTextBase(op.baseDescription)) {
+        const stored = await executeQuery(
+          connection,
+          `SELECT p.Description FROM dbo.InspectionPoints p
+           JOIN dbo.InspectionRooms  r ON r.Id = p.RoomId
+           JOIN dbo.InspectionLevels l ON l.Id = r.LevelId
+           WHERE p.Id = @Id AND l.InspectionId = @InspectionId`,
+          [
+            { name: "Id",           type: TYPES.NVarChar, value: op.pointId },
+            { name: "InspectionId", type: TYPES.Int,      value: inspectionId },
+          ],
+        );
+        if (stored.length > 0) assertNoTextConflict(op.baseDescription, stored[0].Description, op.patch.description);
+      }
       // JOIN Point → Room → Level → Inspection so the WHERE asserts the
       // point actually lives under the inspection this op claims to mutate.
       await executeQuery(

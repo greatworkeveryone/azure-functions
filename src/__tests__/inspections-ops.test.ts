@@ -1995,3 +1995,63 @@ describe("applyInspectionOps addAttachment and movePoint (capture/fxb)", () => {
     expect(callsMatching("UPDATE dbo.InspectionPoints SET RoomId")).toHaveLength(0);
   });
 });
+
+// ── P1-02: a stale offline text edit must not silently win ───────────────────
+
+describe("applyInspectionOps text edits carry the text they started from", () => {
+  type OpsOut = { applied: string[]; rejected?: { id: string; reason: string }[] };
+  const ctx = makeContext();
+  function run(op: Row, stored: { match: string; rows: Row[] }) {
+    mockDb([
+      { match: "WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id", rows: [{ Revision: 1, Status: "draft" }] },
+      { match: "OUTPUT INSERTED.Revision", rows: [{ Revision: 2 }] },
+      stored,
+    ]);
+    return applyInspectionOps(
+      makeRequest({ headers: authHeaders("facilities"), body: { inspectionId: 7, ops: [{ id: "op-1", inspectionId: 7, createdAt: "", op }] } }),
+      ctx,
+    ).then((res) => res.jsonBody as OpsOut);
+  }
+  const point = (rows: Row[]) => ({ match: "SELECT p.Description", rows });
+  const edit = (baseDescription: string | undefined) => ({ type: "updatePoint", pointId: "pt-1", patch: { description: "mine" }, baseDescription });
+
+  it("writes the edit when the stored text is still what it started from", async () => {
+    const out = await run(edit("original"), point([{ Description: "original" }]));
+    expect(out.applied).toEqual(["op-1"]);
+    expect(callsMatching("UPDATE p")).toHaveLength(1);
+  });
+
+  it("refuses the edit, writes nothing and says the text is kept, when someone else changed it", async () => {
+    const out = await run(edit("original"), point([{ Description: "theirs" }]));
+    expect(out.applied).toEqual([]);
+    expect(out.rejected?.[0].reason).toMatch(/Someone else changed this first.*kept on this device/);
+    expect(callsMatching("UPDATE p")).toHaveLength(0);
+    expect(callsMatching("INSERT INTO dbo.InspectionOperationLog")).toHaveLength(0);
+  });
+
+  it("treats a replay of the same text as applied, not a conflict", async () => {
+    const out = await run(edit("original"), point([{ Description: "mine" }]));
+    expect(out.applied).toEqual(["op-1"]);
+  });
+
+  it("applies an edit from an older client (no base) as before, and logs it", async () => {
+    const out = await run(edit(undefined), point([{ Description: "theirs" }]));
+    expect(out.applied).toEqual(["op-1"]);
+    expect(ctx.log).toHaveBeenCalledWith(expect.stringContaining("without a base accepted (old client)"));
+  });
+
+  it("guards a room rename and the inspection title the same way", async () => {
+    const room = await run(
+      { type: "updateRoom", roomId: "rm-1", patch: { name: "Mine" }, base: { name: "Original" } },
+      { match: "SELECT r.Name, r.Description", rows: [{ Description: null, Name: "Theirs" }] },
+    );
+    expect(room.rejected?.[0].reason).toMatch(/Someone else changed this first/);
+    expect(callsMatching("UPDATE r")).toHaveLength(0);
+    const title = await run(
+      { type: "updateInspection", patch: { title: "Mine" }, baseTitle: null },
+      { match: "SELECT Title FROM dbo.Inspections", rows: [{ Title: "Theirs" }] },
+    );
+    expect(title.rejected?.[0].reason).toMatch(/Someone else changed this first/);
+    expect(callsMatching("UPDATE dbo.Inspections SET Title")).toHaveLength(0);
+  });
+});
