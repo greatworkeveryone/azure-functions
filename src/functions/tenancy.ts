@@ -1,4 +1,5 @@
 import { CARPARK_LIMITS, fieldChecks, firstTooLong, OCCUPANCY_LIMITS, TENANT_LIMITS } from "../fieldLimits";
+import { timestampVerdict } from "../timestampVersion";
 import { manualRentReduction } from "../manualRentReduction";
 import { raiseWithin as raiseReviewNotice } from "../escalation/engine";
 import "../escalation/adapters";
@@ -754,6 +755,9 @@ const REGISTER_SQL = (OPTION_COLUMNS: string) => `SELECT ${TENANT_COLUMNS}, ${OP
 const REGISTER_WITH_ARCHIVED_SQL = (OPTION_COLUMNS: string) => `SELECT ${TENANT_COLUMNS}, ${OPTION_COLUMNS} FROM dbo.Tenants t WHERE BuildingId = @BuildingId
    AND (t.IsTest = 0 OR @ShowTest = 1)
  ORDER BY LegalName`;
+
+/** Stable code on the 409 for a suite saved from a stale form (house rule 6). */
+const OCCUPANCY_STALE_CODE = "OCCUPANCY_STALE";
 
 const OCCUPANCY_COLUMNS = `
   OccupancyId, TenantId, BuildingId, Level, Area, SizeSqm,
@@ -1924,7 +1928,7 @@ async function upsertOccupancy(
       // than fail with a duplicate-key error.
       const existing = await executeQuery(
         connection,
-        `SELECT o.OccupancyId, o.TenantId, o.ArchivedAt, o.Notes, t.LegalName, t.TradingName
+        `SELECT o.OccupancyId, o.TenantId, o.ArchivedAt, o.Notes, o.UpdatedAt, t.LegalName, t.TradingName
          FROM dbo.TenantOccupancies o WITH (UPDLOCK, ROWLOCK)
          LEFT JOIN dbo.Tenants t ON t.TenantId = o.TenantId
          WHERE o.OccupancyId = @Id
@@ -1956,6 +1960,35 @@ async function upsertOccupancy(
             error: `${Level} · ${Area} is already on the register, so it was left as it is.`,
           },
         };
+      }
+      // Rule 6: an edit carries the UpdatedAt it loaded; a suite saved by someone else since is refused, untouched.
+      // No version means an older client (frontend and backend deploy separately): accepted, and logged.
+      const loadedAt = body.ExpectedUpdatedAt;
+      const existingRow = byId ?? atCell;
+      if (existingRow && !createOnly) {
+        const verdict = timestampVerdict(loadedAt, existingRow.UpdatedAt);
+        if (verdict === "invalid") {
+          await rollbackQuietly(connection);
+          return { status: 400, jsonBody: { error: "ExpectedUpdatedAt must be the area's updatedAt timestamp" } };
+        }
+        if (verdict === "stale") {
+          const current = await executeQuery(
+            connection,
+            `SELECT ${OCCUPANCY_COLUMNS} FROM dbo.TenantOccupancies WHERE OccupancyId = @Id`,
+            [{ name: "Id", type: TYPES.NVarChar, value: existingRow.OccupancyId as string }],
+          );
+          await rollbackQuietly(connection);
+          context.log(`upsertOccupancy: stale save refused for ${existingRow.OccupancyId}`);
+          return {
+            status: 409,
+            jsonBody: {
+              code: OCCUPANCY_STALE_CODE,
+              currentState: current[0] ? occupancyRowToApi(current[0]) : null,
+              error: `Someone else changed ${Level} · ${Area} while you were editing, so your change was not saved.`,
+            },
+          };
+        }
+        if (verdict === "absent") context.log(`upsertOccupancy: save of ${existingRow.OccupancyId} without a version accepted (old client)`);
       }
       // Moving this area onto a cell another row already holds.
       if (byId && atCell) {
