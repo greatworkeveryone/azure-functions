@@ -1,4 +1,4 @@
-// Library sections (LB6): list, create or change, reorder, archive and merge.
+// Library sections (LB6): list, create or change, reorder, archive, restore and merge.
 //
 // A section replaces a procedure's free-text category. Nothing is deleted: an archived section keeps its row,
 // who archived it and why; archiving is refused while procedures still use it (merge moves them first).
@@ -201,6 +201,30 @@ export async function archiveLibrarySection(req: HttpRequest, ctx: InvocationCon
   });
 }
 
+/** Brings an archived section back at the end of the list. Same gate and audit as archiving; nothing about its procedures changes. */
+export async function restoreLibrarySection(req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> {
+  return withLibrarySections(req, ctx, true, async (request, s) => {
+    const body = await readJsonBody(request);
+    const id = parseSectionId(body?.sectionId);
+    const version = parseSectionVersion(body?.rowVersion);
+    if (!id || !version) return badRequest("Section ID and the version you were shown are required");
+    const result = await inTransaction(s.connection, async () => {
+      const row = await lockedSection(s, id);
+      if (!row) return txFail(notFound("Section not found"));
+      if (!row.ArchivedAt) return txFail(conflict("This section is not archived"));
+      const changed = await executeQuery(
+        s.connection,
+        `UPDATE s SET ArchivedAt=NULL,ArchivedBy=NULL,ArchiveReason=NULL,SortOrder=(SELECT ISNULL(MAX(SortOrder),0)+10 FROM dbo.LibrarySections),UpdatedAt=SYSUTCDATETIME(),UpdatedBy=@By OUTPUT INSERTED.SectionId FROM dbo.LibrarySections s WHERE s.SectionId=@Id AND ${VERSION_OK} AND s.ArchivedAt IS NOT NULL`,
+        [int("Id", id), str("By", s.caller.name), hex("Version", version)],
+      );
+      if (!changed.length) return txFail(conflict(STALE_SECTION));
+      await audit(s, id, "restored", { archivedBy: row.ArchivedBy ?? null, archiveReason: row.ArchiveReason ?? null });
+      return txOk({ restored: true });
+    });
+    return result.ok ? { status: 200, jsonBody: result.value } : result.response;
+  });
+}
+
 export async function mergeLibrarySections(req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> {
   return withLibrarySections(req, ctx, true, async (request, s) => {
     const body = await readJsonBody(request);
@@ -233,4 +257,5 @@ app.http("getLibrarySections", { authLevel: "anonymous", handler: getLibrarySect
 app.http("saveLibrarySection", { authLevel: "anonymous", handler: saveLibrarySection, methods: ["POST"] });
 app.http("reorderLibrarySections", { authLevel: "anonymous", handler: reorderLibrarySections, methods: ["POST"] });
 app.http("archiveLibrarySection", { authLevel: "anonymous", handler: archiveLibrarySection, methods: ["POST"] });
+app.http("restoreLibrarySection", { authLevel: "anonymous", handler: restoreLibrarySection, methods: ["POST"] });
 app.http("mergeLibrarySections", { authLevel: "anonymous", handler: mergeLibrarySections, methods: ["POST"] });

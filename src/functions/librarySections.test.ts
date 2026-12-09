@@ -10,6 +10,7 @@ import {
   getLibrarySections,
   mergeLibrarySections,
   reorderLibrarySections,
+  restoreLibrarySection,
   saveLibrarySection,
 } from "./librarySections";
 
@@ -125,6 +126,32 @@ describe("archive", () => {
   });
   it("needs a reason", async () => {
     expect((await archiveLibrarySection(json({ sectionId: 2, rowVersion: VERSION, reason: "short" }), context)).status).toBe(400);
+  });
+});
+
+describe("restore", () => {
+  const send = (over = {}) => restoreLibrarySection(json({ sectionId: 2, rowVersion: VERSION, ...over }), context);
+  const archived = { ArchivedAt: "2026-12-01T00:00:00Z", ArchivedBy: "A", ArchiveReason: "No longer used by anyone" };
+  it("brings an archived section back at the end of the list, clearing who archived it, and audits it", async () => {
+    handlers = (sql) => (sql.includes("WITH (UPDLOCK,HOLDLOCK)") ? [section(archived)] : undefined);
+    expect((await send()).status).toBe(200);
+    const update = sqls().find((text) => text.includes("ArchivedAt=NULL"));
+    expect(update).toContain("MAX(SortOrder)");
+    expect(update).toContain("s.ArchivedAt IS NOT NULL");
+    expect(sqls().some((text) => text.startsWith("INSERT dbo.LibrarySectionAudit"))).toBe(true);
+    expect(JSON.stringify(query.mock.calls.map(([, , params]) => params))).toContain("restored");
+  });
+  it("refuses a section that is not archived, and a stale version", async () => {
+    expect((await send()).status).toBe(409);
+    handlers = (sql) => (sql.includes("WITH (UPDLOCK,HOLDLOCK)") ? [section(archived)] : sql.includes("ArchivedAt=NULL") ? [] : undefined);
+    expect((await send()).status).toBe(409);
+  });
+  it("needs the version it was shown, and the same gate as archiving", async () => {
+    expect((await send({ rowVersion: undefined })).status).toBe(400);
+    roles = [AppRole.USER];
+    expect((await send()).status).toBe(403);
+    roles = [AppRole.FACILITIES];
+    expect((await send()).status).toBe(403);
   });
 });
 
