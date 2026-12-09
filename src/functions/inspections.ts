@@ -47,9 +47,13 @@ import {
   type RemovedRoom,
 } from "../inspectionRemovalLedger";
 import { assertPointTextLength, OpRefusal } from "../inspectionLimits";
+import { isBatchLevelError, MAX_OP_ID_LENGTH, OP_ID_TOO_LONG_REASON } from "../inspectionOpErrors";
 import {
   composeGroupTitle,
+  fitJobDescription,
+  fitText,
   joinDistinct,
+  MAX_GROUP_TITLE_CHARS,
   parseRaiseGroups,
   type RaiseGroup,
 } from "../inspectionRaiseGroups";
@@ -790,6 +794,11 @@ export async function applyInspectionOps(
           rejected.push({ id: queued.id ?? "(missing)", reason: "op missing id" });
           continue;
         }
+        // The log column holds 40; a longer id would fail the log insert as a truncation. Say so plainly.
+        if (queued.id.length > MAX_OP_ID_LENGTH) {
+          rejected.push({ id: queued.id, reason: OP_ID_TOO_LONG_REASON });
+          continue;
+        }
 
         // Replay check is scoped to (OpId, InspectionId): an op id logged
         // against another inspection must not be falsely reported "applied".
@@ -831,7 +840,9 @@ export async function applyInspectionOps(
           // A deadlock (1205) or a severe error ends the whole transaction, and the savepoint rollback then fails.
           // Carrying on would run the later ops outside it, one autocommit each, and a retry would apply the earlier
           // ones after them. Only an error that left the transaction alive is a per-op rejection (BL-5).
-          if (!savepointRolledBack || !(await transactionIsOpen(connection))) {
+          // A schema fault (a column the deployed migrations lack) or a transient one (lock timeout, dropped
+          // connection) says nothing about the op: failing the batch lets the client keep it and retry (P1-03).
+          if (!savepointRolledBack || !(await transactionIsOpen(connection)) || isBatchLevelError(err)) {
             context.error(`op ${queued.id} (${queued.op?.type}) ended the transaction; failing the whole batch:`, err);
             throw new OpsBatchAborted();
           }
@@ -2422,13 +2433,15 @@ export async function raiseJobsFromInspection(
         };
       }
 
+      const assigneeUserId = await resolveAssigneeUserId(connection, (defaults.AssigneeName ?? "").trim(), caller);
+
       for (const batch of grouped.groups) {
         const group = batch.points;
         const first = group[0];
         const title = batch.title
           ? composeGroupTitle(descriptionPrefix, batch.title)
-          : buildJobTitle(descriptionPrefix, first.levelName, first.roomName);
-        const description = buildJobDescription(group);
+          : fitText(buildJobTitle(descriptionPrefix, first.levelName, first.roomName), MAX_GROUP_TITLE_CHARS);
+        const description = fitJobDescription(buildJobDescription(group), inspectionId);
         const isPerRoom = group.length > 1 || mode === "per-room";
         // A group can span rooms and levels; the job's own fields hold them as text.
         const levelName = requestedGroups
@@ -2441,15 +2454,15 @@ export async function raiseJobsFromInspection(
         const inserted = await executeQuery(
           connection,
           `INSERT INTO dbo.Jobs (
-             BuildingID, Title, Description, AssignedTo, Status, AwaitingRole,
-             CreationMethod, CreatedBy,
+             BuildingID, Title, Description, AssignedTo, AssignedToUserID, Status, AwaitingRole,
+             CreationMethod, CreatedBy, CreatedById,
              SourceInspectionId, SourceInspectionRoomId, SourceInspectionPointId,
              LevelName, ExactLocation, [Type], SubType, Priority, IsTest
            )
            OUTPUT INSERTED.JobID
            VALUES (
-             @BuildingID, @Title, @Description, @AssignedTo, 'New', 'facilities',
-             'inspection', @CreatedBy,
+             @BuildingID, @Title, @Description, @AssignedTo, @AssignedToUserID, 'New', 'facilities',
+             'inspection', @CreatedBy, @CreatedById,
              @SourceInspectionId, @SourceInspectionRoomId, @SourceInspectionPointId,
              @LevelName, @ExactLocation, @JobType, @SubType, @Priority, @IsTest
            )`,
@@ -2460,7 +2473,9 @@ export async function raiseJobsFromInspection(
             { name: "Title",                   type: TYPES.NVarChar, value: title },
             { name: "Description",             type: TYPES.NVarChar, value: description },
             { name: "AssignedTo",              type: TYPES.NVarChar, value: assignee },
+            { name: "AssignedToUserID",        type: TYPES.Int,      value: assigneeUserId },
             { name: "CreatedBy",               type: TYPES.NVarChar, value: caller.name },
+            { name: "CreatedById",             type: TYPES.NVarChar, value: caller.id },
             { name: "SourceInspectionId",      type: TYPES.Int,      value: inspectionId },
             { name: "SourceInspectionRoomId",  type: TYPES.NVarChar, value: first.roomId },
             { name: "SourceInspectionPointId", type: TYPES.NVarChar, value: isPerRoom ? null : first.pointId },
@@ -2587,6 +2602,24 @@ function groupPointsByRequest(
     if (points.length > 0) groups.push({ points, priority: group.priority, title: group.title });
   }
   return { groups };
+}
+
+/** The AppUsers row behind the job's assignee, so the job reaches their reminders and overview (P2-03). Null when no one
+ *  active who has signed in matches exactly one: the typed name still shows on the job. */
+async function resolveAssigneeUserId(
+  connection: any,
+  assigneeName: string,
+  caller: UserRef,
+): Promise<number | null> {
+  const byOid = !assigneeName || assigneeName === caller.name;
+  const rows = await executeQuery(
+    connection,
+    byOid
+      ? `SELECT UserID FROM dbo.AppUsers WHERE EntraOid = @Key AND IsActive = 1`
+      : `SELECT UserID FROM dbo.AppUsers WHERE DisplayName = @Key AND IsActive = 1 AND EntraOid IS NOT NULL`,
+    [{ name: "Key", type: TYPES.NVarChar, value: byOid ? caller.id : assigneeName }],
+  );
+  return rows.length === 1 && typeof rows[0].UserID === "number" ? (rows[0].UserID as number) : null;
 }
 
 function buildJobTitle(prefix: string, levelName: string, roomName: string): string {

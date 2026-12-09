@@ -92,6 +92,23 @@ export function composeGroupTitle(prefix: string, title: string): string {
   return fitText(prefix ? `${prefix} ${title}` : title, MAX_GROUP_TITLE_CHARS);
 }
 
+/** upsertJob refuses a description over this, so a longer one would leave the job uneditable (P2-02). */
+export const MAX_JOB_DESCRIPTION_CHARS = 4000;
+
+/** The description within the job's cap. When cut, it ends with a marker that says how much is missing and where the full text is. */
+export function fitJobDescription(text: string, inspectionId: number): string {
+  if (text.length <= MAX_JOB_DESCRIPTION_CHARS) return text;
+  let marker = "";
+  let kept = MAX_JOB_DESCRIPTION_CHARS;
+  // The marker states the cut length, which depends on the marker's own length: settle in two passes.
+  for (let pass = 0; pass < 2; pass += 1) {
+    marker = `\n[Cut: ${text.length - kept} more characters. Full text is in inspection #${inspectionId}.]`;
+    kept = MAX_JOB_DESCRIPTION_CHARS - marker.length;
+  }
+  marker = `\n[Cut: ${text.length - kept} more characters. Full text is in inspection #${inspectionId}.]`;
+  return text.slice(0, kept) + marker;
+}
+
 /** Each name once, in the order first met, joined for one text column and cut to fit it. */
 export function joinDistinct(names: readonly string[], max: number): string {
   return fitText([...new Set(names)].join(", "), max);

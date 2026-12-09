@@ -525,3 +525,67 @@ describe("parseRaiseGroups", () => {
     });
   });
 });
+
+// ── Launch fixes: creator, assignee, description and title bounds (P2-03, P2-02, P2-05) ──
+
+describe("raised job identity and bounds", () => {
+  const appUserLookups = (): SqlCall[] => callsMatching("FROM dbo.AppUsers");
+
+  function wireUsers(rows: Row[]): void {
+    const base = db.executeQuery.getMockImplementation() as (c: unknown, sql: string, p: unknown) => Promise<Row[]>;
+    db.executeQuery.mockImplementation(async (c: unknown, sql: string, p: unknown) =>
+      sql.includes("FROM dbo.AppUsers") ? rows : base(c, sql, p));
+  }
+
+  it("sets the creator from the signed-in identity and, with no assignee chosen, assigns the creator's user", async () => {
+    wireUsers([{ UserID: 42 }]);
+    await withGroups([{ PointIds: ["pt-k1"] }]);
+    const insert = jobInserts()[0];
+    expect(param(insert, "CreatedById")).toBe("oid-tester");
+    expect(param(insert, "AssignedToUserID")).toBe(42);
+    expect(param(appUserLookups()[0], "Key")).toBe("oid-tester");
+  });
+
+  it("assigns the chosen person's user id by name", async () => {
+    wireUsers([{ UserID: 7 }]);
+    await raise({ Defaults: { ...DEFAULTS, AssigneeName: "Jo Facilities" }, Groups: [{ PointIds: ["pt-k1"] }] });
+    expect(param(jobInserts()[0], "AssignedToUserID")).toBe(7);
+    expect(param(appUserLookups()[0], "Key")).toBe("Jo Facilities");
+  });
+
+  it("leaves the assignee user empty when the name matches no one or more than one", async () => {
+    wireUsers([]);
+    await raise({ Defaults: { ...DEFAULTS, AssigneeName: "Nobody" }, Groups: [{ PointIds: ["pt-k1"] }] });
+    expect(param(jobInserts()[0], "AssignedToUserID")).toBeNull();
+    expect(param(jobInserts()[0], "CreatedById")).toBe("oid-tester");
+
+    jest.clearAllMocks(); wire(); wireUsers([{ UserID: 1 }, { UserID: 2 }]);
+    await raise({ Defaults: { ...DEFAULTS, AssigneeName: "Sam" }, Groups: [{ PointIds: ["pt-k1"] }] });
+    expect(param(jobInserts()[0], "AssignedToUserID")).toBeNull();
+  });
+
+  it("keeps a raised job's description within the 4000 upsertJob accepts, with a marker naming the inspection", async () => {
+    const long = "x".repeat(4500);
+    const base = db.executeQuery.getMockImplementation() as (c: unknown, sql: string, p: unknown) => Promise<Row[]>;
+    db.executeQuery.mockImplementation(async (c: unknown, sql: string, p: unknown) =>
+      sql.includes("FROM dbo.InspectionPoints") ? [point("pt-long", "room-k", long, 0)] : base(c, sql, p));
+    const res = await raise({ Mode: "per-point", PointIds: ["pt-long"] });
+    expect(res.status).toBe(200);
+    const description = String(param(jobInserts()[0], "Description"));
+    expect(description.length).toBeLessThanOrEqual(4000);
+    expect(description).toMatch(/\[Cut: \d+ more characters\. Full text is in inspection #7\.\]$/);
+  });
+
+  it("leaves a description at the cap untouched", async () => {
+    const { fitJobDescription } = await import("../inspectionRaiseGroups");
+    expect(fitJobDescription("y".repeat(4000), 7)).toBe("y".repeat(4000));
+    const cut = fitJobDescription("y".repeat(5000), 7);
+    expect(cut.length).toBe(4000);
+    expect(cut).toContain("1000 more");
+  });
+
+  it("fits a by-mode title to the 200 a job title holds", async () => {
+    await raise({ Mode: "per-point", PointIds: ["pt-k1"], Defaults: { ...DEFAULTS, DescriptionPrefix: "P".repeat(250) } });
+    expect(String(param(jobInserts()[0], "Title")).length).toBeLessThanOrEqual(200);
+  });
+});

@@ -282,6 +282,59 @@ describe("applyInspectionOps transaction-ending errors (BL-5)", () => {
   });
 });
 
+describe("applyInspectionOps schema and transient errors (P1-03)", () => {
+  type OpsOut = { applied: string[]; rejected?: { id: string; reason: string }[] };
+  const one = { inspectionId: 7, ops: [{ id: "op-a", inspectionId: 7, createdAt: "", op: { type: "addLevel", levelId: "lvl-a", name: "A", addedAt: "2026-07-01T00:00:00Z" } }] };
+
+  function failLevel(error: Error): void {
+    db.executeQuery.mockImplementation(async (_conn: unknown, sql: string) => {
+      if (sql.includes("WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id")) return [{ Revision: 1, Status: "draft" }];
+      if (sql.includes("OUTPUT INSERTED.Revision")) return [{ Revision: 2 }];
+      if (sql.includes("@@TRANCOUNT")) return [{ OpenTransactions: 1 }];
+      if (sql.includes("INSERT INTO dbo.InspectionLevels")) throw error;
+      return [];
+    });
+  }
+
+  it.each([[207, "Invalid column name 'ActorUserId'"], [208, "Invalid object name"], [1222, "Lock request time out"]])(
+    "SQL error %i fails the whole batch so the client retries; nothing is rejected",
+    async (number, text) => {
+      failLevel(Object.assign(new Error(text), { number }));
+      const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: one }), makeContext());
+      expect(res.status).toBe(500);
+      expect(db.commitTransaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a constraint error is still a per-op rejection", async () => {
+    failLevel(Object.assign(new Error("duplicate key"), { number: 2627 }));
+    const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: one }), makeContext());
+    expect(res.status).toBe(200);
+    expect((res.jsonBody as OpsOut).rejected).toHaveLength(1);
+  });
+});
+
+describe("applyInspectionOps over-long op id (P1-01 defence)", () => {
+  type OpsOut = { applied: string[]; rejected?: { id: string; reason: string }[] };
+  const mk = (id: string) => ({ id, inspectionId: 7, createdAt: "", op: { type: "addLevel", levelId: `l-${id.length}`, name: "A", addedAt: "2026-07-01T00:00:00Z" } });
+
+  it("rejects a 41-character id with its own reason before any insert, and applies a 40-character one", async () => {
+    mockDb([
+      { match: "WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id", rows: [{ Revision: 1, Status: "draft" }] },
+      { match: "OUTPUT INSERTED.Revision", rows: [{ Revision: 2 }] },
+    ]);
+    const ok = "o".repeat(40);
+    const bad = "o".repeat(41);
+    const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: { inspectionId: 7, ops: [mk(bad), mk(ok)] } }), makeContext());
+    const out = res.jsonBody as OpsOut;
+    expect(res.status).toBe(200);
+    expect(out.applied).toEqual([ok]);
+    expect(out.rejected).toEqual([{ id: bad, reason: expect.stringContaining("longer than 40 characters") }]);
+    const logs = callsMatching("INSERT INTO dbo.InspectionOperationLog");
+    expect(logs).toHaveLength(1);
+  });
+});
+
 // ── removeAttachment keeps the file ──────────────────────────────────────────
 
 describe("applyInspectionOps removeAttachment", () => {
