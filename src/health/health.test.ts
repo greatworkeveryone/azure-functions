@@ -45,18 +45,26 @@ describe("health switches", () => {
       escalationSweep: { mode: "dry-run", since: "2026-12-07" },
       mybuildingsCloseOnDone: false,
       mybuildingsContractorPush: false,
-      mybuildingsSync: true,
+      mybuildingsSync: false,
       privilegedGrantTwoPerson: true,
       stagingGuardActive: true,
     });
     expect(JSON.stringify(s)).not.toMatch(/secret|token/i);
   });
 
-  it("production with the push and sync switched off says so", () => {
-    const s = healthSwitches({ AZURE_FUNCTIONS_ENVIRONMENT: "Production", MYBUILDINGS_CONTRACTOR_PUSH: "false", MYBUILDINGS_SYNC_ENABLED: "false" });
+  it("production with the push switched off and the sync unset says so; the sync is on only when exactly true", () => {
+    const s = healthSwitches({ AZURE_FUNCTIONS_ENVIRONMENT: "Production", MYBUILDINGS_CONTRACTOR_PUSH: "false" });
+    expect(healthSwitches({ MYBUILDINGS_SYNC_ENABLED: "true" }).mybuildingsSync).toBe(true);
+    expect(healthSwitches({ MYBUILDINGS_SYNC_ENABLED: "True" }).mybuildingsSync).toBe(false);
     expect(s.mybuildingsContractorPush).toBe(false);
     expect(s.mybuildingsSync).toBe(false);
     expect(s.stagingGuardActive).toBe(false);
     expect(s.digest).toBe("off");
+  });
+});
+
+describe("the contractor push opt-out", () => {
+  it.each(["false", "False", " FALSE "])("%j switches it off (P3-11)", (value) => {
+    expect(healthSwitches({ AZURE_FUNCTIONS_ENVIRONMENT: "Production", MYBUILDINGS_CONTRACTOR_PUSH: value }).mybuildingsContractorPush).toBe(false);
   });
 });

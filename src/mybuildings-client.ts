@@ -24,6 +24,7 @@ async function apiFetch(
   path: string,
   method: "GET" | "POST" | "PUT" = "GET",
   body?: unknown,
+  tolerateBody = false,
 ): Promise<any> {
   // Staging: any write, to any myBuildings path, is refused. Reads stay as they are.
   if (method !== "GET" && isStaging()) throw new MyBuildingsStagingWriteError();
@@ -43,6 +44,15 @@ async function apiFetch(
     throw new Error(
       `myBuildings API error ${response.status}: ${response.statusText} - ${text}`,
     );
+  }
+  if (tolerateBody) {
+    // A write that landed must not read as a failure because its answer was empty or not JSON.
+    const text = await response.text().catch(() => "");
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
   }
   return response.json();
 }
@@ -210,10 +220,40 @@ export interface BulkStatusUpdatePayload2Item {
   TotalCost?: number;
 }
 
+export type BulkStatusOutcome = "success" | "failed" | "unreadable";
+
+const rowFailed = (row: any): boolean =>
+  !!row && typeof row === "object" &&
+  (row.Success === false || row.IsSuccess === false ||
+    (typeof row.Error === "string" && row.Error.trim() !== "") ||
+    (typeof row.ErrorMessage === "string" && row.ErrorMessage.trim() !== "") ||
+    (Array.isArray(row.Errors) && row.Errors.length > 0));
+
+/**
+ * Reads a bulkstatusupdate answer. Only an object saying `Success: true`, with no row or envelope
+ * error anywhere in it, is "success"; an explicit failure is "failed"; anything else (empty body,
+ * not JSON, no Success flag) is "unreadable" and the caller must check the work request itself.
+ */
+export function classifyBulkStatusResponse(body: unknown): BulkStatusOutcome {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "unreadable";
+  const env = body as Record<string, any>;
+  if (rowFailed(env)) return "failed";
+  const data = env.Data;
+  const rows: unknown[] = Array.isArray(data)
+    ? data
+    : data && typeof data === "object"
+      ? Object.values(data).flatMap((v) => (Array.isArray(v) ? v : [v]))
+      : [];
+  if (rows.some(rowFailed)) return "failed";
+  if (Array.isArray(env.Results) && env.Results.some(rowFailed)) return "failed";
+  return env.Success === true ? "success" : "unreadable";
+}
+
 export async function bulkStatusUpdate(
   payload: BulkStatusUpdatePayload1 | BulkStatusUpdatePayload2Item[],
-): Promise<void> {
-  await apiFetch("/core/api/workrequest/v1/bulkstatusupdate", "POST", payload);
+): Promise<{ outcome: BulkStatusOutcome }> {
+  const body = await apiFetch("/core/api/workrequest/v1/bulkstatusupdate", "POST", payload, true);
+  return { outcome: classifyBulkStatusResponse(body) };
 }
 
 // ── Work Request Attachments ──────────────────────────────────────────────────

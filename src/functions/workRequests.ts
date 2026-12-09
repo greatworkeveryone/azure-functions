@@ -8,6 +8,7 @@ import { ACTION_ROLES } from "../action-roles";
 import { AppRole, extractToken, requireRole, unauthorizedResponse, errorResponse, verifiedIdentityFromRequest } from "../auth";
 import { toMyBuildingsDate, TWO_YEARS_MS } from "../mybuildings-dates";
 import { parseMoneyField } from "../money";
+import { attemptKey, beginAttempt, callerOid, markCreated, markRefused, markUncertain } from "../workRequestCreateAttempts";
 import { assertResolvedWithinThreshold, extractCreatedWorkRequestId, resolveAll } from "../sync-helpers";
 import {
   MAX_LIST_ROWS,
@@ -493,7 +494,8 @@ async function updateWorkRequest(request: HttpRequest, context: InvocationContex
     }
 
     context.log(`Updating WR ${WorkRequestID} via myBuildings bulkStatusUpdate`);
-    await bulkStatusUpdate([bulkItem]);
+    const answer = await bulkStatusUpdate([bulkItem]);
+    if (answer?.outcome === "failed") throw new Error("myBuildings refused the update");
 
     // Re-fetch from myBuildings so our DB and response have the new LastModifiedDate
     const updated = await fetchWorkRequestById(WorkRequestID);
@@ -530,16 +532,45 @@ async function handleCreateWorkRequest(request: HttpRequest, context: Invocation
   let connection;
   try {
     const body = await request.json() as CreateWorkRequestPayload;
-    context.log("Creating work request via myBuildings API...");
-    const result = await createWorkRequest(body);
-
-    const newId = extractCreatedWorkRequestId(result);
-    if (!newId) {
-      context.error("createWorkRequest: no WorkRequestID in response", JSON.stringify(result));
-      return errorResponse("Create failed", "myBuildings did not return a WorkRequestID");
+    const key = attemptKey(callerOid(token), body);
+    const check = beginAttempt(key);
+    if (check.kind === "wait") {
+      return {
+        status: 409,
+        jsonBody: {
+          error: check.reason === "inflight"
+            ? "This request is already being sent to myBuildings. Wait a moment before trying again."
+            : "The last attempt to send this request got no answer, so it may already exist in myBuildings. Check there before sending it again.",
+        },
+      };
     }
 
-    // Fetch the authoritative record back
+    let newId: number | null | undefined;
+    if (check.kind === "reuse") {
+      context.log(`createWorkRequest: retry of an earlier attempt, reusing WR ${check.id}`);
+      newId = check.id;
+    } else {
+      context.log("Creating work request via myBuildings API...");
+      let result: unknown;
+      try {
+        result = await createWorkRequest(body);
+      } catch (err) {
+        // An HTTP answer means myBuildings refused it; no answer means it may have been made.
+        if (err instanceof Error && err.message.startsWith("myBuildings API error")) markRefused(key);
+        else markUncertain(key);
+        throw err;
+      }
+      newId = extractCreatedWorkRequestId(result);
+      if (!newId) {
+        markUncertain(key);
+        context.error("createWorkRequest: no WorkRequestID in response", JSON.stringify(result));
+        return errorResponse("Create failed", "myBuildings did not return a WorkRequestID");
+      }
+      markCreated(key, newId);
+    }
+
+    // Fetch the authoritative record back. The request already exists, so a failure here is a retry
+    // that reuses this id, never a second create.
     const fresh = await fetchWorkRequestById(newId);
     if (!fresh) {
       return errorResponse("Create failed", `myBuildings returned id ${newId} but fetchById yielded nothing`);

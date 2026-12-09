@@ -1,3 +1,4 @@
+import { CARPARK_LIMITS, fieldChecks, firstTooLong, OCCUPANCY_LIMITS, TENANT_LIMITS } from "../fieldLimits";
 import { manualRentReduction } from "../manualRentReduction";
 import { raiseWithin as raiseReviewNotice } from "../escalation/engine";
 import "../escalation/adapters";
@@ -1088,6 +1089,8 @@ async function upsertRegisterTenant(
 
     const invalidTerm = invalidTermValue(body) ?? invalidLeaseType(body) ?? invalidGstBasis(body) ?? (tenantId === undefined ? floorAboveCap(body, {}) : null);
     if (invalidTerm) return invalidTerm;
+    const longTenant = firstTooLong(fieldChecks(body, TENANT_LIMITS));
+    if (longTenant) return { status: 400, jsonBody: longTenant };
 
     connection = await createRequestConnection(token);
 
@@ -1881,6 +1884,8 @@ async function upsertOccupancy(
     if (Notes !== undefined && Notes !== null && typeof Notes !== "string") {
       return { status: 400, jsonBody: { error: "Notes must be a string" } };
     }
+    const longOccupancy = firstTooLong(fieldChecks(body, OCCUPANCY_LIMITS));
+    if (longOccupancy) return { status: 400, jsonBody: longOccupancy };
     const reassign = parseReassign(body.Reassign);
     if (reassign === null) {
       return {
@@ -2927,6 +2932,10 @@ function parseCarparkPayload(
         "AllocationKind must be one of tenant/vacant/notAvailable/randazzo",
     };
   }
+  const longBay = firstTooLong([
+    ["CarparkId", CarparkId, CARPARK_LIMITS.CarparkId], ["Type", Type, CARPARK_LIMITS.Type], ["Identifier", Identifier.trim(), CARPARK_LIMITS.Identifier],
+  ]);
+  if (longBay) return { error: longBay.error };
   const kind = AllocationKind as CarparkAllocationKind;
   if (kind === "tenant" && typeof TenantId !== "number") {
     return { error: "TenantId required when AllocationKind = tenant" };
@@ -3267,10 +3276,10 @@ async function upsertCarparksBulk(
     const seen = new Set<string>();
     await beginTransaction(connection);
     try {
-      for (const row of rows) {
+      for (const [index, row] of rows.entries()) {
         const parsed = parseCarparkPayload(row);
         if ("error" in parsed) {
-          results.push({ ok: false, error: parsed.error, identifier: row?.Identifier });
+          results.push({ ok: false, error: `Row ${index + 1}: ${parsed.error}`, identifier: row?.Identifier });
           continue;
         }
         const v = parsed.value;

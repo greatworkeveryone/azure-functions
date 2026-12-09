@@ -299,3 +299,36 @@ describe("upsertCarpark edit carries the row version (DF-4, rule 6)", () => {
     expect(res.status).toBe(200);
   });
 });
+
+describe("column lengths (P6-3)", () => {
+  it("one over-long bay is reported by row and does not roll back the others", async () => {
+    const res = await handlers.upsertCarparksBulk(post({ Carparks: [
+      newRow({ CarparkId: "f1", Identifier: "C1" }),
+      newRow({ CarparkId: "f2", Identifier: "x".repeat(61) }),
+      newRow({ CarparkId: "f3", Identifier: "C3" }),
+    ] }), ctx);
+    expect(res.status).toBe(200);
+    expect(res.jsonBody.successCount).toBe(2);
+    expect(res.jsonBody.results[1]).toMatchObject({ ok: false });
+    expect(res.jsonBody.results[1].error).toMatch(/^Row 2: Identifier is too long: 61 characters, at most 60/);
+    expect(store.map((r) => r.Identifier)).toEqual(["B12", "C1", "C3"]);
+    expect(db.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("a single bay with a long identifier is a 400 naming the field", async () => {
+    const res = await handlers.upsertCarpark(post(newRow({ Identifier: "y".repeat(61) })), ctx);
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.jsonBody)).toContain("Identifier");
+  });
+
+  it("an occupancy note over 500 and a tenant name over 255 are refused by field name before any SQL", async () => {
+    db.executeQuery.mockClear();
+    const occ = await handlers.upsertOccupancy(post({ Area: "A", BuildingId: 5, Level: "1", Notes: "n".repeat(501), OccupancyId: "o1", SizeSqm: 10, TenantId: 9 }), ctx);
+    expect(occ.status).toBe(400);
+    expect(occ.jsonBody).toMatchObject({ code: "FIELD_TOO_LONG", field: "Notes" });
+    const ten = await handlers.upsertRegisterTenant(post({ BuildingId: 5, LegalName: "L".repeat(256) }), ctx);
+    expect(ten.status).toBe(400);
+    expect(ten.jsonBody).toMatchObject({ code: "FIELD_TOO_LONG", field: "LegalName" });
+    expect(db.executeQuery).not.toHaveBeenCalled();
+  });
+});

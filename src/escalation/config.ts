@@ -82,3 +82,13 @@ export function sweepSinceProblem(env: NodeJS.ProcessEnv = process.env): string 
   const raw = (env.ESCALATION_SWEEP_SINCE ?? "").trim();
   return raw !== "" && sweepSince(env) === null ? `ESCALATION_SWEEP_SINCE "${raw}" is not a YYYY-MM-DD date, so there is no floor` : null;
 }
+
+/** Why a live sweep must not run, or null when it may. Live (ESCALATION_SWEEP_ENABLED=true) without a readable
+ *  ESCALATION_SWEEP_SINCE floor would raise and email for every old stalled job, so it refuses instead. */
+export function sweepLiveRefusal(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (sweepMode(env) !== "live" || sweepSince(env) !== null) return null;
+  const raw = (env.ESCALATION_SWEEP_SINCE ?? "").trim();
+  return raw === ""
+    ? "ESCALATION_SWEEP_ENABLED is true but ESCALATION_SWEEP_SINCE is not set, so there is no floor. The sweep does not run live without one. Set ESCALATION_SWEEP_SINCE=YYYY-MM-DD (or use ESCALATION_SWEEP_DRY_RUN=true)."
+    : `ESCALATION_SWEEP_ENABLED is true but ESCALATION_SWEEP_SINCE "${raw}" is not a YYYY-MM-DD date. The sweep does not run live without a floor.`;
+}

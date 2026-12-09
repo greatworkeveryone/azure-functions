@@ -388,6 +388,18 @@ export async function upsertAppUser(
 
     const displayName = body.displayName?.trim() || email;
 
+    // P5-1: someone deactivated earlier keeps their row (and its EntraOid, which is unique). A second row for
+    // them would collide with it when they sign in, so a re-invite switches the existing row back on.
+    const inactiveRows = await executeQuery(
+      connection,
+      `SELECT TOP (1) UserID, Role FROM dbo.AppUsers
+        WHERE Email = @Email AND IsActive = 0
+        ORDER BY CASE WHEN EntraOid IS NULL THEN 1 ELSE 0 END, UserID DESC`,
+      [{ name: "Email", type: TYPES.NVarChar, value: email }],
+    );
+    const reinvite = inactiveRows[0] as { UserID: number; Role: string | null } | undefined;
+    const previousRole = reinvite ? (reinvite.Role ?? null) : null;
+
     // The invite, its UserRoleAudit row and its ledger row commit or roll back
     // together: no ledger row, no decision.
     let newUserId: number;
@@ -397,19 +409,47 @@ export async function upsertAppUser(
     let invitedGrantId: number | null = null;
     await beginTransaction(connection);
     try {
-      const inserted = await executeQuery(
-        connection,
-        `INSERT INTO dbo.AppUsers (DisplayName, Email, EntraOid, Role, InvitedByOid, InvitedAt)
-         OUTPUT INSERTED.UserID
-         VALUES (@DisplayName, @Email, NULL, @Role, @InvitedByOid, SYSUTCDATETIME())`,
-        [
-          { name: "DisplayName",  type: TYPES.NVarChar, value: displayName },
-          { name: "Email",        type: TYPES.NVarChar, value: email },
-          { name: "Role",         type: TYPES.NVarChar, value: invitedRole },
-          { name: "InvitedByOid", type: TYPES.NVarChar, value: callerOid },
-        ],
-      );
-      newUserId = inserted[0].UserID as number;
+      if (reinvite) {
+        newUserId = reinvite.UserID;
+        await executeQuery(
+          connection,
+          `UPDATE dbo.AppUsers
+              SET IsActive = 1, Role = @Role, InvitedByOid = @InvitedByOid, InvitedAt = SYSUTCDATETIME()
+            WHERE UserID = @UserID AND IsActive = 0`,
+          [
+            { name: "UserID",       type: TYPES.Int,      value: newUserId },
+            { name: "Role",         type: TYPES.NVarChar, value: invitedRole },
+            { name: "InvitedByOid", type: TYPES.NVarChar, value: callerOid },
+          ],
+        );
+        // An older pending request was about a different state of this account.
+        await executeQuery(
+          connection,
+          `UPDATE dbo.PendingRoleGrants SET Status = N'superseded', DecidedAt = SYSUTCDATETIME() WHERE TargetUserID = @UserID AND Status = N'pending'`,
+          [{ name: "UserID", type: TYPES.Int, value: newUserId }],
+        );
+        await record(connection, {
+          action: "user.activation_change",
+          actor: ledgerActor,
+          after: { isActive: true, reinvited: true },
+          before: { isActive: false },
+          subject: { id: newUserId, type: "app_user" },
+        });
+      } else {
+        const inserted = await executeQuery(
+          connection,
+          `INSERT INTO dbo.AppUsers (DisplayName, Email, EntraOid, Role, InvitedByOid, InvitedAt)
+           OUTPUT INSERTED.UserID
+           VALUES (@DisplayName, @Email, NULL, @Role, @InvitedByOid, SYSUTCDATETIME())`,
+          [
+            { name: "DisplayName",  type: TYPES.NVarChar, value: displayName },
+            { name: "Email",        type: TYPES.NVarChar, value: email },
+            { name: "Role",         type: TYPES.NVarChar, value: invitedRole },
+            { name: "InvitedByOid", type: TYPES.NVarChar, value: callerOid },
+          ],
+        );
+        newUserId = inserted[0].UserID as number;
+      }
 
       if (inviteGrantPending && role) {
         invitedGrantId = await requestRoleGrant(connection, {
@@ -423,18 +463,19 @@ export async function upsertAppUser(
       }
 
       // Audit log for the initial role assignment.
-      if (invitedRole) {
+      if (invitedRole !== previousRole) {
         await executeQuery(
           connection,
           `INSERT INTO dbo.UserRoleAudit
              (ChangedByOid, ChangedByDisplayName, TargetUserID, TargetEmail, OldRole, NewRole)
            VALUES
-             (@ChangedByOid, @ChangedByDisplayName, @TargetUserID, @TargetEmail, NULL, @NewRole)`,
+             (@ChangedByOid, @ChangedByDisplayName, @TargetUserID, @TargetEmail, @OldRole, @NewRole)`,
           [
             { name: "ChangedByOid",         type: TYPES.NVarChar, value: callerOid },
             { name: "ChangedByDisplayName",  type: TYPES.NVarChar, value: callerDisplayName },
             { name: "TargetUserID",          type: TYPES.Int,      value: newUserId },
             { name: "TargetEmail",           type: TYPES.NVarChar, value: email },
+            { name: "OldRole",               type: TYPES.NVarChar, value: previousRole },
             { name: "NewRole",               type: TYPES.NVarChar, value: invitedRole },
           ],
         );
@@ -442,7 +483,7 @@ export async function upsertAppUser(
           action: "user.role_change",
           actor: ledgerActor,
           after: { role: invitedRole },
-          before: { role: null },
+          before: { role: previousRole },
           subject: { id: newUserId, type: "app_user" },
         });
       }
@@ -513,6 +554,20 @@ export async function registerSelf(
       // is mutable, and the director-reply check trusts the stored address.
       const { UserID, Role } = byOid[0] as { UserID: number; Role: string | null };
       return { status: 200, jsonBody: { accessHints: true, userId: UserID, role: Role ?? null } };
+    }
+
+    // A deactivated person keeps their row and its EntraOid (unique), so a new row would collide with it.
+    // They have no access: say so, never a 500 (P5-1). An admin switches the account back on or re-invites.
+    const deactivated = await executeQuery(
+      connection,
+      `SELECT TOP (1) UserID FROM dbo.AppUsers WHERE EntraOid = @Oid AND IsActive = 0`,
+      [{ name: "Oid", type: TYPES.NVarChar, value: oid }],
+    );
+    if (deactivated.length > 0) {
+      return {
+        status: 403,
+        jsonBody: { code: "no_access", error: "Your account does not have access to Floorplan. Ask an admin to switch it back on." },
+      };
     }
 
     // Step 2: pre-invited user matched by email (first login after admin invite).

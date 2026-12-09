@@ -208,6 +208,26 @@ describe("upsertPurchaseOrder: editing", () => {
     expect(ledgerInserts(db.executeQuery)).toEqual([expect.objectContaining({ action: "po.markers_reset", ruleApplied: "payee_changed", subjectId: "99" })]);
   });
 
+  it("a cost, payee or scope edit clears the stored PDF and default email so the order must be previewed again (P3-01)", async () => {
+    for (const edit of [{ EstimatedCost: 3000 }, { ContractorID: 4, ContractorName: "Other Co" }, { Scope: "Repaint all" }]) {
+      jest.clearAllMocks();
+      mockSql([APP_USER, JOB_BUILDING, job({ Status: "Work" }), po({ EmailBody: "Cost $4000", EmailSubject: "PO", Scope: "Repaint" }), STORED]);
+      expect((await call("upsertPurchaseOrder", { PurchaseOrderID: 99, ...edit })).status).toBe(200);
+      expect(sqls().find((sql) => /UPDATE PurchaseOrders SET PDFBlobName = NULL, EmailSubject = NULL, EmailBody = NULL/.test(sql))).toBeDefined();
+    }
+  });
+
+  it("an edit that changes nothing a PDF shows leaves the PDF alone, and an edit that supplies the email keeps it", async () => {
+    mockSql([APP_USER, JOB_BUILDING, job({ Status: "Work" }), po({ EmailBody: "x", Scope: "Repaint" }), STORED]);
+    await call("upsertPurchaseOrder", { PurchaseOrderID: 99, Scope: "Repaint" });
+    expect(wrote(/PDFBlobName = NULL/)).toBe(false);
+    jest.clearAllMocks();
+    mockSql([APP_USER, JOB_BUILDING, job({ Status: "Work" }), po({ EmailBody: "x" }), STORED]);
+    await call("upsertPurchaseOrder", { EmailBody: "New text", PurchaseOrderID: 99, Scope: "Other" });
+    expect(sqls().some((sql) => /SET PDFBlobName = NULL$/.test(sql.trim().split(" WHERE")[0]))).toBe(true);
+    expect(wrote(/EmailBody = NULL/)).toBe(false);
+  });
+
   it("locks the job before the purchase order, the same order as creating one, so the two cannot deadlock", async () => {
     mockSql([APP_USER, JOB_BUILDING, job({ Status: "Work" }), { match: /SELECT JobID FROM PurchaseOrders WHERE PurchaseOrderID = @Id/, rows: [{ JobID: 9 }] }, po(), STORED]);
     await call("upsertPurchaseOrder", { PurchaseOrderID: 99, Scope: "Repaint" });
