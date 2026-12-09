@@ -62,3 +62,9 @@ describe("health switches", () => {
     expect(s.digest).toBe("off");
   });
 });
+
+describe("the contractor push opt-out", () => {
+  it.each(["false", "False", " FALSE "])("%j switches it off (P3-11)", (value) => {
+    expect(healthSwitches({ AZURE_FUNCTIONS_ENVIRONMENT: "Production", MYBUILDINGS_CONTRACTOR_PUSH: value }).mybuildingsContractorPush).toBe(false);
+  });
+});
