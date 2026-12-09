@@ -427,6 +427,11 @@
   "overrideRentReviewChecks": [
     "director"
   ],
+  "pauseMyob": [
+    "admin",
+    "cfo",
+    "director"
+  ],
   "promoteEmail": [
     "accounts",
     "accounts_manager",

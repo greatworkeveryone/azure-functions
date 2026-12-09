@@ -380,8 +380,14 @@ export const ACTION_ROLES = {
   myobController: {
     gate: [A.CFO],
     refused: [A.ADMIN, A.DIRECTOR],
-    routes: ["setMyobControl", "pauseMyob", "acceptMyobBaseline", "runMyobLabProbe", "recordMyobLabResult"],
-    why: "The CFO's MYOB switches and the pause, accepting MYOB's record as the baseline (SPR-M4), and the MYOB lab's probes and results (plan M5) (isMyobController: the cfo role, literally).",
+    routes: ["setMyobControl", "acceptMyobBaseline", "runMyobLabProbe", "recordMyobLabResult"],
+    why: "The CFO's MYOB switches and resuming the pause, accepting MYOB's record as the baseline (SPR-M4), and the MYOB lab's probes and results (plan M5) (isMyobController: the cfo role, literally).",
+  },
+  pauseMyob: {
+    gate: [A.CFO, A.DIRECTOR, A.ADMIN],
+    match: "exact",
+    routes: ["pauseMyob"],
+    why: "Pause MYOB, the emergency stop: the CFO, directors and admins. Resuming stays the CFO's (myobController); pauseMyob refuses a resume from anyone else.",
   },
   overrideLeaseEventChecks: {
     gate: [A.DIRECTOR],

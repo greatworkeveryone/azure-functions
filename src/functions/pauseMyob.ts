@@ -9,7 +9,7 @@ import {
 import { errorResponse, extractToken, forbiddenResponse, rolesForRequest, unauthorizedResponse } from "../auth";
 import { LedgerValidationError } from "../ledger";
 import { resolveLedgerActor } from "../ledger/actor";
-import { isMyobController, setPaused } from "../myob-controls-admin";
+import { canPauseMyob, isMyobController, setPaused } from "../myob-controls-admin";
 import { parsePause } from "../myob-controls-input";
 import { errorMessage } from "../errorMessage";
 
@@ -22,11 +22,13 @@ import { errorMessage } from "../errorMessage";
 export async function pauseMyob(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
-  if (!isMyobController(await rolesForRequest(request))) return forbiddenResponse("Only the CFO can pause or resume MYOB");
+  const roles = await rolesForRequest(request);
+  if (!canPauseMyob(roles)) return forbiddenResponse("Only the CFO, directors and admins can pause MYOB");
   // No money gate here on purpose: this is the emergency stop (src/money-gated-routes.ts).
 
   const parsed = parsePause(await request.json().catch(() => null));
   if (!parsed.ok) return { jsonBody: { error: parsed.error }, status: 400 };
+  if (!parsed.value.paused && !isMyobController(roles)) return forbiddenResponse("Only the CFO can resume MYOB");
 
   let connection;
   try {

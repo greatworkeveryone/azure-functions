@@ -2,7 +2,7 @@ jest.mock("@azure/functions", () => ({ app: { http: jest.fn() } }));
 jest.mock("../auth", () => ({ extractToken: jest.fn(() => "token"), rolesForRequest: jest.fn(async () => ["cfo"]), userInfoFromToken: jest.fn(() => ({ email: "cfo@review.invalid" })), unauthorizedResponse: () => ({ status: 401 }) }));
 jest.mock("../db", () => ({ executeQuery: jest.fn(async () => []), createRequestConnection: jest.fn(async () => ({})), beginTransaction: jest.fn(), commitTransaction: jest.fn(), rollbackTransaction: jest.fn(), closeConnection: jest.fn() }));
 import { loadDirectorThreshold } from "../approvalAuthority-db";
-import { effectiveDirectorThreshold, financeControlsSnapshot } from "../financeControlsPack";
+import { effectiveDirectorThreshold, financeControlsSnapshot, matrixFromSnapshotJson } from "../financeControlsPack";
 import { signFinanceControlsPack } from "../functions/signFinanceControlsPack";
 import { rolesForRequest } from "../auth";
 import { executeQuery, commitTransaction, rollbackTransaction } from "../db";
@@ -83,5 +83,22 @@ describe("the director threshold in the pack", () => {
     const fromEnv = await financeControlsSnapshot({} as never);
     expect(fromEnv.snapshot.directorThreshold).toBe(5000);
     expect(fromEnv.snapshot.directorThresholdSource).toBe("env");
+  });
+});
+
+describe("the matrix as last signed", () => {
+  it("reads the matrix back from the stored snapshot", async () => {
+    const { snapshot } = await financeControlsSnapshot({} as never);
+    expect(matrixFromSnapshotJson(JSON.stringify(snapshot))).toEqual(snapshot.matrix);
+  });
+
+  it("is null for no sign-off, unreadable text or a snapshot without a matrix", () => {
+    expect(matrixFromSnapshotJson(undefined)).toBeNull();
+    expect(matrixFromSnapshotJson("{not json")).toBeNull();
+    expect(matrixFromSnapshotJson(JSON.stringify({ limits: [] }))).toBeNull();
+  });
+
+  it("skips malformed entries and fills missing fields with empty text", () => {
+    expect(matrixFromSnapshotJson(JSON.stringify({ matrix: [{ rule: "A" }, 7, null, { enforcement: "x" }] }))).toEqual([{ enforcement: "", evidence: "", proof: "", rule: "A" }]);
   });
 });

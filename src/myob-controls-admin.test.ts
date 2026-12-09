@@ -3,7 +3,7 @@
 jest.mock("./db", () => ({ executeQuery: jest.fn() }));
 jest.mock("./ledger", () => ({ record: jest.fn().mockResolvedValue(undefined) }));
 
-import { changeControl, isMyobController, MyobControlsError, setPaused } from "./myob-controls-admin";
+import { canPauseMyob, changeControl, isMyobController, MyobControlsError, setPaused } from "./myob-controls-admin";
 import type { LedgerActor } from "./ledger";
 
 const { executeQuery } = require("./db") as { executeQuery: jest.Mock };
@@ -93,6 +93,15 @@ describe("isMyobController", () => {
     expect(isMyobController(["admin"])).toBe(false);
     expect(isMyobController(["director"])).toBe(false);
     expect(isMyobController(["admin", "director", "accounts_manager"])).toBe(false);
+  });
+});
+
+describe("canPauseMyob", () => {
+  it("is the cfo, directors and admins: anyone may pull the emergency stop, only the cfo resumes", () => {
+    expect(canPauseMyob(["cfo"])).toBe(true);
+    expect(canPauseMyob(["director"])).toBe(true);
+    expect(canPauseMyob(["admin"])).toBe(true);
+    expect(canPauseMyob(["accounts_manager", "facilities"])).toBe(false);
   });
 });
 
