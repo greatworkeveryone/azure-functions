@@ -17,6 +17,7 @@ const ALLOWED_FILES: Record<string, string> = {
   "src/absenceCover/handback.ts": "asks whether a move was already taken back",
   "src/absenceCover/notes.ts": "reads the latest hand-over per job for Covered by Y while X is away",
   "src/escalation/adapters/absenceCover.ts": "reads a move to describe its notice and to see whether it was taken back",
+  "src/escalation/adapters/absenceSenderTold.ts": "reads a move to tell the original sender it went to a cover (read only)",
 };
 
 const CHANGES_THE_TABLE = /\b(UPDATE|DELETE|TRUNCATE|DROP|ALTER|MERGE|EXEC|EXECUTE|sp_\w+|IDENTITY_INSERT|DISABLE)\b/i;
