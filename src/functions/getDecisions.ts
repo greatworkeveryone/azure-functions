@@ -7,6 +7,9 @@
 //   jobId          the job a decision was in
 //   contractorId   the contractor a money decision was for; read from the id the
 //                  row carries in `after` or `before`
+//   scope          money: only money decisions (quotes, invoices, purchase orders, payments,
+//                  approval limits and facts, rent and schedule changes, and refusals on those);
+//                  the page, the totals and the CSV all read the same scope
 //   exceptionsOnly true | 1
 //   sort           occurredAt (default) | impact, both newest / largest first
 //   page, pageSize paging, see ../pagination

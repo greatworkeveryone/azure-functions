@@ -194,6 +194,24 @@ describe("buildDecisionWhere", () => {
   });
 });
 
+describe("scope=money", () => {
+  it("is read, defaults to none, and refuses other values", () => {
+    expect(ok("scope=money").scope).toBe("money");
+    expect(ok("scope=MONEY").scope).toBe("money");
+    expect(ok("")).not.toHaveProperty("scope");
+    expect(error("scope=everything")).toMatch(/scope must be money/);
+  });
+
+  it("builds a clause from literal prefixes and subjects, joined with the other filters", () => {
+    const { params, whereSql } = buildDecisionWhere(ok("scope=money&buildingId=5"));
+    expect(whereSql).toMatch(/^WHERE BuildingId = @BuildingId AND \(LEFT\(Action, 6\) = N'quote\.'/);
+    expect(whereSql).toContain("N'rent_review.'");
+    expect(whereSql).toContain("N'schedule.'");
+    expect(whereSql).not.toContain("feature_flag");
+    expect(params.map((p) => p.name)).toEqual(["BuildingId"]);
+  });
+});
+
 describe("escapeLike", () => {
   it("escapes the wildcards and the escape character", () => {
     expect(escapeLike("a_b%c[d]e\\f")).toBe("a\\_b\\%c\\[d]e\\\\f");

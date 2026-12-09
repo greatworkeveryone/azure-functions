@@ -1622,7 +1622,7 @@ async function getApprovalLimits(
     const showMeta = mayChangeLimits || fullAuditAccess(callerRoles);
     const meta = showMeta ? await loadLimitMeta(connection, sorted.map((row) => row.role)) : new Map<string, LimitMeta>();
     const approvalLimits = sorted.map((row) => ({
-      lastChangedAt: null, lastChangedBy: null, peopleCount: null,
+      lastChangedAt: null, lastChangedBy: null, people: [] as string[], peopleCount: null,
       maxApprovalAmount: row.limit, roleName: row.role, ...meta.get(row.role),
     }));
     const directorThreshold = await loadDirectorThreshold(connection);

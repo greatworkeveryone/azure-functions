@@ -190,6 +190,39 @@ describe("filters", () => {
   });
 });
 
+describe("scope=money", () => {
+  it("keeps only money decisions with literal SQL: no parameter is added for it", async () => {
+    await get({ scope: "money" });
+
+    const [, sql, params] = dataQuery();
+    expect(sql).toMatch(/LEFT\(Action, 6\) = N'quote\.'/);
+    expect(sql).toMatch(/LEFT\(Action, 15\) = N'approval_limit\.'/);
+    expect(sql).toMatch(/Action IN \(N'denied', N'sod_blocked'\) AND SubjectType IN \(N'quote', N'invoice', N'purchase_order'/);
+    expect(sql).not.toMatch(/feature_flag|user\.|escalation|myob/);
+    expect(params.map((p) => p.name)).toEqual(["ShowTest"]);
+  });
+
+  it("is refused for any other scope, before querying", async () => {
+    expect((await get({ scope: "all" })).status).toBe(400);
+    expect(db.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("counts, pages and exports with the same scope", async () => {
+    db.executeQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([{ Total: 0 }]);
+    await get({ page: "1", pageSize: "10", scope: "money" });
+    const [data, count] = calls();
+    const scopeText = (sql: string) => /\(LEFT\(Action, 6\)[\s\S]*?\)\)\)/.exec(sql)?.[0];
+    expect(scopeText(data[1])).toBeDefined();
+    expect(scopeText(count[1])).toBe(scopeText(data[1]));
+
+    jest.clearAllMocks();
+    db.createRequestConnection.mockResolvedValue({});
+    db.executeQuery.mockResolvedValue([]);
+    await get({ format: "csv", scope: "money" });
+    expect(dataQuery()[1]).toMatch(/LEFT\(Action, 6\) = N'quote\.'/);
+  });
+});
+
 describe("sort", () => {
   it("defaults to newest first", async () => {
     await get();

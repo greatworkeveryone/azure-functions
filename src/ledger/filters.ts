@@ -4,6 +4,36 @@ import { darwinDayStartUtc, darwinNextDayStartUtc, parseDarwinDate } from "./dar
 
 export type DecisionSort = "impact" | "occurredAt";
 export type DecisionFormat = "csv" | "json";
+/** "money": quotes, invoices, purchase orders, payments, approval limits and facts, rent and schedule
+ *  changes, and refusals on those subjects. Everything else stays in the Audit log. */
+export type DecisionScope = "money";
+
+/** Action domains that are money decisions. Literal, never built from input. */
+export const MONEY_ACTION_PREFIXES: readonly string[] = [
+  "quote.",
+  "invoice.",
+  "po.",
+  "payment.",
+  "approval_limit.",
+  "approval_fact.",
+  "rent_review.",
+  "schedule.",
+];
+/** Subjects a refusal (`denied`, `sod_blocked`) must be about to count as a money decision. */
+export const MONEY_SUBJECT_TYPES: readonly string[] = [
+  "quote",
+  "invoice",
+  "purchase_order",
+  "payment",
+  "approval_limit",
+  "rent_review",
+  "schedule_change",
+  "rate_step",
+];
+
+// LEFT(...) = literal rather than LIKE: the codes contain underscores, which LIKE reads as wildcards.
+const MONEY_SCOPE_SQL = `(${MONEY_ACTION_PREFIXES.map((p) => `LEFT(Action, ${p.length}) = N'${p}'`).join(" OR ")}
+  OR (Action IN (N'denied', N'sod_blocked') AND SubjectType IN (${MONEY_SUBJECT_TYPES.map((t) => `N'${t}'`).join(", ")})))`;
 
 export interface DecisionFilters {
   /** An exact action code, or a prefix ending in "." covering a whole domain. */
@@ -19,6 +49,7 @@ export interface DecisionFilters {
   /** Inclusive: the instant the `from` day begins in Darwin. */
   from?: Date;
   jobId?: number;
+  scope?: DecisionScope;
   sort: DecisionSort;
   tenantId?: number;
   /** Exclusive: the instant the day after `to` begins in Darwin. */
@@ -91,6 +122,12 @@ export function parseDecisionFilters(query: URLSearchParams): ParsedDecisionFilt
       return fail("action must be an action code, or a prefix ending in '.'");
     }
     filters.action = action.endsWith(".") ? { prefix: action } : { exact: action };
+  }
+
+  const scope = query.get("scope")?.trim().toLowerCase();
+  if (scope) {
+    if (scope === "money") filters.scope = "money";
+    else return fail("scope must be money");
   }
 
   const exceptionsOnly = query.get("exceptionsOnly")?.trim().toLowerCase();
@@ -167,6 +204,7 @@ export function buildDecisionWhere(f: DecisionFilters): { params: SqlParam[]; wh
     );
     params.push({ name: "ContractorId", type: TYPES.Int, value: f.contractorId });
   }
+  if (f.scope === "money") parts.push(MONEY_SCOPE_SQL);
   if (f.exceptionsOnly) parts.push("IsException = 1");
 
   return { params, whereSql: parts.length > 0 ? `WHERE ${parts.join(" AND ")}` : "" };

@@ -10,6 +10,8 @@ export interface LimitMeta {
   lastChangedBy: string | null;
   /** Null when the headcount could not be read. */
   peopleCount: number | null;
+  /** Display names of the active people holding the role, sorted; names only. Empty when they could not be read. */
+  people: string[];
 }
 
 const key = (role: string): string => role.trim().toLowerCase();
@@ -29,21 +31,25 @@ async function lastChanges(connection: Connection): Promise<Map<string, { at: st
   return new Map(rows.map((r) => [key(String(r.SubjectId)), { at: iso(r.OccurredAt), by: String(r.ActorName) }]));
 }
 
-async function headcounts(connection: Connection): Promise<Map<string, number>> {
+/** Active people per role: the headcount and their names (nothing else about them). */
+async function holders(connection: Connection): Promise<Map<string, string[]>> {
   const rows = await executeQuery(
     connection,
-    `SELECT Role, COUNT(*) AS People FROM dbo.AppUsers WHERE IsActive = 1 AND Role IS NOT NULL GROUP BY Role`,
+    `SELECT Role, DisplayName FROM dbo.AppUsers WHERE IsActive = 1 AND Role IS NOT NULL ORDER BY DisplayName`,
   );
-  const counts = new Map<string, number>();
-  for (const r of rows) counts.set(key(String(r.Role)), (counts.get(key(String(r.Role))) ?? 0) + Number(r.People));
-  return counts;
+  const byRole = new Map<string, string[]>();
+  for (const r of rows) {
+    const role = key(String(r.Role));
+    byRole.set(role, [...(byRole.get(role) ?? []), String(r.DisplayName ?? "").trim() || "Unnamed"]);
+  }
+  return byRole;
 }
 
 /** Meta for each role name (already trimmed and lower-cased). Either half failing leaves that half empty, never the whole read. */
 export async function loadLimitMeta(connection: Connection, roleNames: readonly string[]): Promise<Map<string, LimitMeta>> {
-  const [changes, counts] = await Promise.all([
+  const [changes, people] = await Promise.all([
     lastChanges(connection).catch(() => new Map<string, { at: string | null; by: string }>()),
-    headcounts(connection).then((m) => m, () => null),
+    holders(connection).then((m) => m, () => null),
   ]);
   return new Map(
     roleNames.map((role) => [
@@ -51,7 +57,8 @@ export async function loadLimitMeta(connection: Connection, roleNames: readonly 
       {
         lastChangedAt: changes.get(role)?.at ?? null,
         lastChangedBy: changes.get(role)?.by ?? null,
-        peopleCount: counts === null ? null : (counts.get(role) ?? 0),
+        people: people?.get(role) ?? [],
+        peopleCount: people === null ? null : (people.get(role)?.length ?? 0),
       },
     ]),
   );

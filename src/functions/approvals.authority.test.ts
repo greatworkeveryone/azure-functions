@@ -439,7 +439,15 @@ describe("getApprovalLimits", () => {
     as("cfo");
     mockSql([
       { match: /FROM dbo\.DecisionLedger/, rows: [{ ActorName: "Johanne Roe", OccurredAt: "2026-11-02T01:00:00.000Z", SubjectId: "accounts_manager" }] },
-      { match: /FROM dbo\.AppUsers/, rows: [{ People: 3, Role: "Accounts_Manager" }, { People: 1, Role: "director" }] },
+      {
+        match: /FROM dbo\.AppUsers/,
+        rows: [
+          { DisplayName: "Ada Lee", Role: "Accounts_Manager" },
+          { DisplayName: "Ben Ng", Role: "accounts_manager" },
+          { DisplayName: "Cy Ito", Role: "accounts_manager" },
+          { DisplayName: "Di Fox", Role: "director" },
+        ],
+      },
     ]);
 
     const res = await getApprovalLimits(makeRequest(undefined), ctx);
@@ -448,10 +456,11 @@ describe("getApprovalLimits", () => {
     expect(rows.find((r) => r.roleName === "accounts_manager")).toMatchObject({
       lastChangedAt: "2026-11-02T01:00:00.000Z",
       lastChangedBy: "Johanne Roe",
+      people: ["Ada Lee", "Ben Ng", "Cy Ito"],
       peopleCount: 3,
     });
-    expect(rows.find((r) => r.roleName === "director")).toMatchObject({ lastChangedAt: null, lastChangedBy: null, peopleCount: 1 });
-    expect(rows.find((r) => r.roleName === "cfo")).toMatchObject({ peopleCount: 0 });
+    expect(rows.find((r) => r.roleName === "director")).toMatchObject({ lastChangedAt: null, lastChangedBy: null, people: ["Di Fox"], peopleCount: 1 });
+    expect(rows.find((r) => r.roleName === "cfo")).toMatchObject({ people: [], peopleCount: 0 });
     // Reads only: nothing was written, and the limits themselves are unchanged.
     expect(ran(/\b(INSERT|UPDATE|DELETE|MERGE)\b/i)).toBe(false);
     expect(rows.find((r) => r.roleName === "accounts_manager")?.maxApprovalAmount).toBe(20000);
@@ -461,17 +470,17 @@ describe("getApprovalLimits", () => {
     rules(PROD_AFTER_121);
     mockSql([
       { match: /FROM dbo\.DecisionLedger/, rows: [{ ActorName: "Johanne Roe", OccurredAt: "2026-11-02T01:00:00.000Z", SubjectId: "accounts_manager" }] },
-      { match: /FROM dbo\.AppUsers/, rows: [{ People: 3, Role: "accounts_manager" }] },
+      { match: /FROM dbo\.AppUsers/, rows: [{ DisplayName: "Ada Lee", Role: "accounts_manager" }] },
     ]);
     for (const role of ["facilities", "accounts", "facilities_approval"]) {
       as(role);
       const res = await getApprovalLimits(makeRequest(undefined), ctx);
       const rows = (res.jsonBody as { approvalLimits: Record<string, unknown>[] }).approvalLimits;
-      expect(rows.find((r) => r.roleName === "accounts_manager")).toMatchObject({ lastChangedAt: null, lastChangedBy: null, maxApprovalAmount: 20000, peopleCount: null });
+      expect(rows.find((r) => r.roleName === "accounts_manager")).toMatchObject({ lastChangedAt: null, lastChangedBy: null, maxApprovalAmount: 20000, people: [], peopleCount: null });
     }
     expect(ran(/FROM dbo\.DecisionLedger|FROM dbo\.AppUsers/)).toBe(false);
     as("admin");
-    expect(((await getApprovalLimits(makeRequest(undefined), ctx)).jsonBody as { approvalLimits: Record<string, unknown>[] }).approvalLimits.find((r) => r.roleName === "accounts_manager")).toMatchObject({ peopleCount: 3 });
+    expect(((await getApprovalLimits(makeRequest(undefined), ctx)).jsonBody as { approvalLimits: Record<string, unknown>[] }).approvalLimits.find((r) => r.roleName === "accounts_manager")).toMatchObject({ people: ["Ada Lee"], peopleCount: 1 });
   });
 
   it("still answers with the limits when the history or headcount cannot be read", async () => {
