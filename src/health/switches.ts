@@ -15,6 +15,8 @@ export interface HealthSwitches {
   mybuildingsSync: boolean;
   /** Pushing contractor details to myBuildings: on unless set to "false" (and never on staging). */
   mybuildingsContractorPush: boolean;
+  /** Closing the linked myBuildings work request when a job reaches Done: opt-in ("true"), never on staging. */
+  mybuildingsCloseOnDone: boolean;
   privilegedGrantTwoPerson: boolean;
   escalationSweep: { mode: "dry-run" | "live" | "off"; since: string | null };
 }
@@ -25,6 +27,7 @@ export function healthSwitches(env: NodeJS.ProcessEnv = process.env): HealthSwit
     digest: digestMode(env),
     environment: env.AZURE_FUNCTIONS_ENVIRONMENT ?? "unknown",
     escalationSweep: { mode: sweepMode(env), since: since ? (env.ESCALATION_SWEEP_SINCE ?? "").trim() : null },
+    mybuildingsCloseOnDone: !isStaging(env) && env.MYBUILDINGS_CLOSE_ON_DONE === "true",
     mybuildingsContractorPush: !isStaging(env) && env.MYBUILDINGS_CONTRACTOR_PUSH !== "false",
     mybuildingsSync: env.MYBUILDINGS_SYNC_ENABLED !== "false",
     privilegedGrantTwoPerson: twoPersonGrantEnabled(env),

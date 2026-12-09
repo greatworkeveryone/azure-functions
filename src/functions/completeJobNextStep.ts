@@ -38,6 +38,7 @@ import { recordRoleDenial } from "../jobDecisions/refusal";
 import { readId } from "../jobDecisions/request";
 import { readRowVersion, readStepNote } from "../jobDecisions/respond";
 import { COMPLETE_NEXT_STEP_ROLES } from "../jobDecisions/roles";
+import { closeWorkRequestForDoneJob } from "../mybuildingsCloseOnDone";
 import { checkRateLimit } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
 
@@ -71,6 +72,7 @@ export async function completeJobNextStep(request: HttpRequest, context: Invocat
     }
 
     const done = await completeNextStep(connection, { actor: caller.actor, roles: caller.viewer.roles }, { decisionId, note, rowVersion });
+    if (done.jobClosed) await closeWorkRequestForDoneJob(connection, done.jobId, context);
     const people = await peopleFor(connection, decisionPeople(done.decision));
     return {
       jsonBody: {

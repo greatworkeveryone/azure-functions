@@ -43,6 +43,7 @@ describe("health switches", () => {
       digest: "live",
       environment: "Staging",
       escalationSweep: { mode: "dry-run", since: "2026-12-07" },
+      mybuildingsCloseOnDone: false,
       mybuildingsContractorPush: false,
       mybuildingsSync: true,
       privilegedGrantTwoPerson: true,

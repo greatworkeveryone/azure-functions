@@ -34,6 +34,7 @@ jest.mock("../planner", () => ({ resolveActivePlannerTasks: jest.fn().mockResolv
 jest.mock("../jobPlannerSync", () => ({ syncJobActionTriggersStandalone: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("../escalation/criticalJob", () => ({ raiseCriticalJobEscalation: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("../approval-limits-db", () => ({ getCachedApprovalLimits: jest.fn() }));
+jest.mock("../mybuildingsCloseOnDone", () => ({ closeWorkRequestForDoneJob: jest.fn().mockResolvedValue({ result: "closed" }) }));
 jest.mock("../sentry", () => ({ Sentry: { captureException: jest.fn(), captureMessage: jest.fn() } }));
 
 const auth = require("../auth") as { requireRole: jest.Mock; rolesForRequest: jest.Mock; verifiedIdentityFromRequest: jest.Mock };
@@ -44,6 +45,7 @@ const db = require("../db") as {
   executeQuery: jest.Mock;
   rollbackTransaction: jest.Mock;
 };
+const closeOnDone = require("../mybuildingsCloseOnDone") as { closeWorkRequestForDoneJob: jest.Mock };
 const limitsDb = require("../approval-limits-db") as { getCachedApprovalLimits: jest.Mock };
 const { _resetRateLimitForTests } = require("../rateLimit") as { _resetRateLimitForTests: () => void };
 
@@ -221,6 +223,15 @@ describe("addJobEvent: the transition guard", () => {
       const res = await event({ NewStatus: "Done", InvoiceID: 3 });
       expect(res.status).toBe(200);
       expect(find(GUARDED_UPDATE)?.params).toMatchObject({ ExpectedStatus: "Awaiting Approval", Status: "Done" });
+      expect(closeOnDone.closeWorkRequestForDoneJob).toHaveBeenCalledTimes(1);
+      expect(closeOnDone.closeWorkRequestForDoneJob.mock.calls[0][1]).toBe(9);
+      expect(db.commitTransaction.mock.invocationCallOrder[0]).toBeLessThan(closeOnDone.closeWorkRequestForDoneJob.mock.invocationCallOrder[0]);
+    });
+
+    it("a move that is not to Done never calls the work request closer", async () => {
+      mockSql([job({ HasApprovedQuote: 1, Status: "Awaiting Approval" }), invoices(), ON_JOB, ...ACCEPTS]);
+      await event({ NewStatus: "Work", Text: "Starting" });
+      expect(closeOnDone.closeWorkRequestForDoneJob).not.toHaveBeenCalled();
     });
   });
 

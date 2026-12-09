@@ -53,6 +53,7 @@ import { JOB_HAS_LIVE_MONEY, liveMoneyMessage, liveMoneyOutstanding } from "../j
 import { adminRefusal, holdsAdmin } from "../moneyRules";
 import { isTestJob } from "../testRecords";
 import { record } from "../ledger";
+import { closeWorkRequestForDoneJob } from "../mybuildingsCloseOnDone";
 import { resolveLedgerActor } from "../ledger/actor";
 import { recordRefusal } from "../ledger/refusals";
 import { eventTypeRefusal, linkedIdsInvalid, linkedRecordRefusal } from "../jobEventRules";
@@ -1713,6 +1714,10 @@ export async function addJobEvent(request: HttpRequest, context: InvocationConte
           (err: unknown) =>
             context.warn("plannerResolve (job done):", errorMessage(err)),
         );
+      }
+
+      if (isRealTransition && resolvedNewStatus === "Done") {
+        await closeWorkRequestForDoneJob(connection, JobID, context);
       }
 
     const eventRow = await executeQuery(
