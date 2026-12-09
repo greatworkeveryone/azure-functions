@@ -421,6 +421,75 @@ describe("applyInspectionOps updateInspection op (F14)", () => {
     expect(bodyOut.rejected).toHaveLength(1);
     expect(callsMatching("SET Title = @Title")).toHaveLength(0);
   });
+
+  describe("changing the reason while the inspection is a draft", () => {
+    function reasonDb(stored: Record<string, unknown>, found = true): void {
+      db.executeQuery.mockImplementation(async (_conn: unknown, sql: string) => {
+        if (sql.includes("WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id")) return [{ Revision: 1, Status: "draft" }];
+        if (sql.includes("SELECT Reason, EventLabel, MajorEventId, BuildingId")) return [{ BuildingId: 9, ...stored }];
+        if (sql.includes("SELECT EventId FROM dbo.MajorEvents")) return found ? [{ EventId: 5 }] : [];
+        if (sql.includes("OUTPUT INSERTED.Revision")) return [{ Revision: 2 }];
+        return [];
+      });
+    }
+    const ledgerRow = () => Object.fromEntries(callsMatching("INSERT INTO dbo.DecisionLedger")[0][2].map((p) => [p.name, p.value]));
+
+    it("sets After an event with its label and event, and writes who changed what to the ledger", async () => {
+      reasonDb({ EventLabel: null, MajorEventId: null, Reason: "routine" });
+      const res = await applyInspectionOps(
+        makeRequest({ headers: authHeaders("facilities"), body: opsBody({ eventLabel: "  Storm, 12 Dec ", majorEventId: 5, reason: "post_event" }) }),
+        makeContext(),
+      );
+      expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+      const update = callsMatching("SET Reason = @Reason")[0][2];
+      expect(update.find((p) => p.name === "Reason")?.value).toBe("post_event");
+      expect(update.find((p) => p.name === "EventLabel")?.value).toBe("Storm, 12 Dec");
+      expect(update.find((p) => p.name === "MajorEventId")?.value).toBe(5);
+      expect(callsMatching("SET Title = @Title")).toHaveLength(0);
+      const row = ledgerRow();
+      expect(row).toMatchObject({ Action: "inspection.reason_changed", ActorName: "Test User", BuildingId: 9, SubjectId: "7", SubjectType: "inspection" });
+      expect(JSON.parse(row.Before as string)).toEqual({ eventLabel: null, majorEventId: null, reason: "routine" });
+      expect(JSON.parse(row.After as string)).toEqual({ eventLabel: "Storm, 12 Dec", majorEventId: 5, reason: "post_event" });
+    });
+
+    it("going back to routine drops the label and the event", async () => {
+      reasonDb({ EventLabel: "Storm", MajorEventId: 5, Reason: "post_event" });
+      await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: opsBody({ eventLabel: "kept?", majorEventId: 5, reason: "routine" }) }), makeContext());
+      const update = callsMatching("SET Reason = @Reason")[0][2];
+      expect(update.find((p) => p.name === "Reason")?.value).toBe("routine");
+      expect(update.find((p) => p.name === "EventLabel")?.value).toBeNull();
+      expect(update.find((p) => p.name === "MajorEventId")?.value).toBeNull();
+    });
+
+    it("writes nothing when the reason is unchanged", async () => {
+      reasonDb({ EventLabel: null, MajorEventId: null, Reason: "routine" });
+      const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: opsBody({ reason: "routine" }) }), makeContext());
+      expect(res.jsonBody).toMatchObject({ applied: ["op-1"] });
+      expect(callsMatching("SET Reason = @Reason")).toHaveLength(0);
+      expect(callsMatching("INSERT INTO dbo.DecisionLedger")).toHaveLength(0);
+    });
+
+    it("rejects a reason that is neither, a label over 120 characters and an event that does not exist", async () => {
+      for (const [patch, found] of [[{ reason: "storm" }, true], [{ eventLabel: "x".repeat(121), reason: "post_event" }, true], [{ majorEventId: 99, reason: "post_event" }, false]] as const) {
+        reasonDb({ EventLabel: null, MajorEventId: null, Reason: "routine" }, found);
+        const res = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: opsBody(patch) }), makeContext());
+        const out = res.jsonBody as { applied: string[]; rejected?: unknown[] };
+        expect(out.applied).toEqual([]);
+        expect(out.rejected).toHaveLength(1);
+      }
+      expect(callsMatching("SET Reason = @Reason")).toHaveLength(0);
+    });
+
+    it("is refused for a role that cannot edit inspections, and for a completed inspection", async () => {
+      reasonDb({ EventLabel: null, MajorEventId: null, Reason: "routine" });
+      const denied = await applyInspectionOps(makeRequest({ headers: authHeaders("accounts"), body: opsBody({ reason: "post_event" }) }), makeContext());
+      expect(denied.status).toBe(403);
+      db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id") ? [{ Revision: 1, Status: "complete" }] : []));
+      const locked = await applyInspectionOps(makeRequest({ headers: authHeaders("facilities"), body: opsBody({ reason: "post_event" }) }), makeContext());
+      expect(locked.status).toBe(409);
+      expect(callsMatching("SET Reason = @Reason")).toHaveLength(0);
+    });
+  });
 });
 
 // ── F1: addAttachment blobName validation ────────────────────────────────────
