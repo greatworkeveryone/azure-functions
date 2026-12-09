@@ -8,6 +8,8 @@ jest.mock("../db", () => ({ executeQuery: jest.fn() }));
 jest.mock("./coverActionStore", () => ({ getCoverAction: jest.fn(), insertCoverAction: jest.fn(), listRecentActions: jest.fn() }));
 jest.mock("./view", () => ({ loadAbsences: jest.fn() }));
 jest.mock("./inventory/emails", () => ({ probeEmailColumns: jest.fn() }));
+jest.mock("./handbackChanges", () => ({ handoverSummaryFor: jest.fn(), loadJobChanges: jest.fn(), MAX_SUMMARIES: 5, visitBaseline: jest.fn() }));
+const changesMod = jest.requireMock("./handbackChanges") as Record<"handoverSummaryFor" | "loadJobChanges" | "visitBaseline", jest.Mock>;
 const txLog: string[] = [];
 jest.mock("../rentReview/store", () => ({
   inTransaction: async (_c: unknown, work: () => Promise<unknown>) => {
@@ -45,6 +47,9 @@ const row = (over: Partial<CoverActionRow> = {}): CoverActionRow => ({
 beforeEach(() => {
   jest.resetAllMocks();
   absences.loadAbsences.mockResolvedValue({ absent: [], state: { directory: DIRECTORY }, stillOut: [] });
+  changesMod.visitBaseline.mockResolvedValue(null);
+  changesMod.loadJobChanges.mockResolvedValue(new Map());
+  changesMod.handoverSummaryFor.mockResolvedValue(null);
   store.listRecentActions.mockResolvedValue([]);
   emails.probeEmailColumns.mockResolvedValue({ assignedToUserId: true });
 });
@@ -60,6 +65,63 @@ describe("buildHandback", () => {
       ["13", "done", false, "Max Manager"],
     ]);
     expect(String(db.executeQuery.mock.calls[0][1])).toContain("Status <> N'Done' AND IsArchived = 0");
+  });
+
+  it("serves the list while they are still away too, with nothing marked new and no baseline written", async () => {
+    absences.loadAbsences.mockResolvedValue({ absent: [absent()], state: { directory: DIRECTORY }, stillOut: [] });
+    store.listRecentActions.mockResolvedValue([row()]);
+    db.executeQuery.mockResolvedValueOnce([{ Holder: 2, Id: 12 }]);
+    const result = await buildHandback(conn, fay);
+    expect(result.returned).toBe(false);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ canTakeBack: true, changedSinceSeen: false, coverName: "Max Manager", isNew: false, status: "with_cover", summary: null });
+    expect(changesMod.visitBaseline).not.toHaveBeenCalled();
+  });
+
+  it("only ever lists the caller's own covered items", async () => {
+    store.listRecentActions.mockResolvedValue([row({ coverActionId: 1, fromUserId: 3 }), row({ coverActionId: 2 })]);
+    db.executeQuery.mockResolvedValueOnce([]);
+    expect((await buildHandback(conn, fay)).items.map((item) => item.coverActionId)).toEqual([2]);
+  });
+
+  describe("on return: what is new or changed since they last looked", () => {
+    const change = (at: string) => ({ at, by: "Max Manager", text: "Plumber booked" });
+    const withHistory = (list: ReturnType<typeof change>[], since: Date | null) => {
+      store.listRecentActions.mockResolvedValue([row()]);
+      db.executeQuery.mockResolvedValueOnce([{ Holder: 2, Id: 12 }]);
+      changesMod.visitBaseline.mockResolvedValue(since);
+      changesMod.loadJobChanges.mockResolvedValue(new Map([[100, list]]));
+    };
+
+    it("marks everything new the first time they look, with the plain list of changes", async () => {
+      withHistory([change("2026-10-28T01:00:00Z")], null);
+      const [item] = (await buildHandback(conn, fay)).items;
+      expect(item).toMatchObject({ changedSinceSeen: false, changes: [change("2026-10-28T01:00:00Z")], isNew: true });
+    });
+
+    it("marks an item new when it moved after the last look, and changed when it only progressed after it", async () => {
+      withHistory([], new Date("2026-10-26T00:00:00Z"));
+      expect((await buildHandback(conn, fay)).items[0]).toMatchObject({ changedSinceSeen: false, isNew: true });
+      withHistory([change("2026-10-28T01:00:00Z")], new Date("2026-10-27T12:00:00Z"));
+      expect((await buildHandback(conn, fay)).items[0]).toMatchObject({ changedSinceSeen: true, isNew: false });
+      withHistory([change("2026-10-27T05:00:00Z")], new Date("2026-10-27T12:00:00Z"));
+      expect((await buildHandback(conn, fay)).items[0]).toMatchObject({ changedSinceSeen: false, isNew: false });
+    });
+
+    it("adds the AI note only where there was progress, and the plain list stays when the note is off or fails", async () => {
+      withHistory([change("2026-10-28T01:00:00Z")], new Date("2026-10-27T12:00:00Z"));
+      changesMod.handoverSummaryFor.mockResolvedValue("The plumber was booked.");
+      expect((await buildHandback(conn, fay)).items[0]).toMatchObject({ summary: "The plumber was booked." });
+      withHistory([change("2026-10-28T01:00:00Z")], new Date("2026-10-27T12:00:00Z"));
+      changesMod.handoverSummaryFor.mockResolvedValue(null);
+      const [item] = (await buildHandback(conn, fay)).items;
+      expect(item.summary).toBeNull();
+      expect(item.changes).toHaveLength(1);
+      withHistory([], null);
+      changesMod.handoverSummaryFor.mockClear();
+      await buildHandback(conn, fay);
+      expect(changesMod.handoverSummaryFor).not.toHaveBeenCalled();
+    });
   });
 
   it("is not returned while they are still away", async () => {

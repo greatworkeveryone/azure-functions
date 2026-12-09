@@ -15,6 +15,7 @@ import { probeEmailColumns } from "./inventory/emails";
 import { holdsCapability } from "./eligibility";
 import { canTakeBackMove, MOVE_KIND_OF, MOVERS } from "./moves/domain";
 import { MoveRefused } from "./moves/types";
+import { handoverSummaryFor, loadJobChanges, MAX_SUMMARIES, visitBaseline, type ItemChange } from "./handbackChanges";
 import { loadAbsences } from "./view";
 import type { AbsenceKind, ItemType } from "./types";
 
@@ -33,19 +34,27 @@ export interface HandbackItemDto {
   action: "escalated" | "reassigned";
   at: string;
   canTakeBack: boolean;
+  /** New or changed since they last looked: the plain list of who did what and when, newest last. */
+  changes: ItemChange[];
+  /** Real progress after the move was recorded since they last looked (never the move itself). */
+  changedSinceSeen: boolean;
   coverActionId: number;
   coverName: string;
+  /** Moved to their cover since they last looked at the summary (on return only). */
+  isNew: boolean;
   itemId: string;
   itemType: ItemType;
   label: string;
   reason: string;
   /** with_cover: still with them. done: finished, or moved on since (nothing to take back). */
   status: "done" | "with_cover";
+  /** A short note written by AI about what happened, when that is switched on and worked; the screen says it is AI. */
+  summary: string | null;
 }
 
 export interface HandbackDto {
   items: HandbackItemDto[];
-  /** False while they are still away: the summary is for when they are back. */
+  /** False while they are still away (the list is still theirs to see and act on, titled for being away). */
   returned: boolean;
 }
 
@@ -107,25 +116,39 @@ export async function buildHandback(connection: Connection, caller: CoverCaller)
   const mine = recent.filter((row) => row.fromUserId === caller.userId && (row.action === "reassigned" || row.action === "escalated") && !row.dryRun && !takenBack.has(row.coverActionId));
   const names = new Map(absences.state.directory.map((user) => [user.userId, user.name]));
   const still = await stillWithCover(connection, mine);
-  return {
-    items: mine.map((row): HandbackItemDto => {
-      const withCover = still.has(`${row.itemType}:${row.itemId}`);
-      return {
-        absenceKind: row.absenceKind,
-        action: row.action as "escalated" | "reassigned",
-        at: row.createdAt.toISOString(),
-        canTakeBack: withCover && canTakeBackMove(row.action, row.itemType),
-        coverActionId: row.coverActionId,
-        coverName: row.toUserId === null ? "the next person up" : (names.get(row.toUserId) ?? "a colleague"),
-        itemId: row.itemId,
-        itemType: row.itemType,
-        label: row.itemLabel,
-        reason: row.reasonText,
-        status: withCover ? "with_cover" : "done",
-      };
-    }),
-    returned,
-  };
+  const now = new Date();
+  // "New since they last looked" only means something once they are back; while away nothing is marked.
+  const since = returned ? await visitBaseline(connection, caller.userId, now) : null;
+  const changes = await loadJobChanges(connection, mine);
+  let summaries = 0;
+  const items: HandbackItemDto[] = [];
+  for (const row of mine) {
+    const withCover = still.has(`${row.itemType}:${row.itemId}`);
+    const list = changes.get(row.coverActionId) ?? [];
+    const isNew = returned && (since === null || row.createdAt.getTime() > since.getTime());
+    const changedSinceSeen = returned && !isNew && since !== null && list.some((change) => new Date(change.at).getTime() > since.getTime());
+    const wantsNote = (isNew || changedSinceSeen) && list.length > 0 && summaries < MAX_SUMMARIES;
+    const summary = wantsNote ? await handoverSummaryFor(caller, row, row.itemLabel, list) : null;
+    if (summary !== null) summaries += 1;
+    items.push({
+      absenceKind: row.absenceKind,
+      action: row.action as "escalated" | "reassigned",
+      at: row.createdAt.toISOString(),
+      canTakeBack: withCover && canTakeBackMove(row.action, row.itemType),
+      changedSinceSeen,
+      changes: list,
+      coverActionId: row.coverActionId,
+      coverName: row.toUserId === null ? "the next person up" : (names.get(row.toUserId) ?? "a colleague"),
+      isNew,
+      itemId: row.itemId,
+      itemType: row.itemType,
+      label: row.itemLabel,
+      reason: row.reasonText,
+      status: withCover ? "with_cover" : "done",
+      summary,
+    });
+  }
+  return { items, returned };
 }
 
 export async function takeBackItem(connection: Connection, caller: CoverCaller, coverActionId: number): Promise<{ coverActionId: number }> {

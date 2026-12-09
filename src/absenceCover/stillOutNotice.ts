@@ -1,5 +1,5 @@
 // Rule 4 (notes/m2): when someone's leave ended two or more business days ago and they have not signed in
-// since, their manager (or the next person up the ladder) is told once that cover is still in place and why.
+// since, the nearest person above them who has signed in this past week (else their manager) is told once that cover is still in place and why.
 // Once means once: migration 218's unique index on (person, leave end date) is the memory, so a re-run, a
 // retry or a second timer instance writes nothing and sends nothing. Nothing moves: this only tells a person.
 //
@@ -17,6 +17,7 @@ import { managerRoleFor, normaliseRole, ROLES } from "../escalation/roles";
 import type { DirectoryUser } from "../escalation/types";
 import type { StillOut } from "./absence";
 import { adminRefusal } from "../moneyRules";
+import { addDaysIso } from "../darwinDate";
 import { COVER_ACTOR_NAME, type CoverContext, type ReportingLink } from "./types";
 
 /** Business days that have finished since the leave ended, with no sign-in, before the manager is told. */
@@ -32,20 +33,46 @@ export interface StillOutNoticeReport {
 
 export const dueForNotice = (person: Pick<StillOut, "quietBusinessDays">): boolean => person.quietBusinessDays >= STILL_OUT_NOTICE_BUSINESS_DAYS;
 
-/** The reporting-line manager, else the next role up the ladder: someone who is in, who is not the person, not admin. */
-export function noticeRecipient(person: Pick<StillOut, "role" | "userId">, context: Pick<CoverContext, "absentIds" | "directory">, links: readonly ReportingLink[]): DirectoryUser | null {
+/** "Signed in recently" for the notice: within this many days. */
+export const NOTICE_RECENT_SIGN_IN_DAYS = 7;
+
+export interface RecipientFacts {
+  /** False when sign-ins cannot be trusted: the direct manager is told, as nothing can say who is around. */
+  signInTracking: boolean;
+  lastSeenOn: ReadonlyMap<number, string>;
+  today: string;
+}
+
+/**
+ * Who is told: the nearest person ABOVE them in the ladder (reporting-line manager first, then the roles up the
+ * escalation ladder) who has signed in within NOTICE_RECENT_SIGN_IN_DAYS, walking up until one is found. Only when
+ * nobody above has signed in recently, or sign-ins cannot be trusted, the direct manager (else the nearest person
+ * who is in). Never the person themselves, never someone away, never admin.
+ */
+export function noticeRecipient(
+  person: Pick<StillOut, "role" | "userId">,
+  context: Pick<CoverContext, "absentIds" | "directory">,
+  links: readonly ReportingLink[],
+  facts: RecipientFacts = { lastSeenOn: new Map(), signInTracking: false, today: "" },
+): DirectoryUser | null {
   const usable = (user: DirectoryUser | undefined): user is DirectoryUser =>
     user !== undefined && user.userId !== person.userId && !context.absentIds.has(user.userId) && !adminRefusal([user.role], false);
   const linked = links.find((link) => link.userId === person.userId);
   const manager = linked ? context.directory.find((user) => user.userId === linked.managerId) : undefined;
-  if (usable(manager)) return manager;
+  const above: DirectoryUser[] = manager ? [manager] : [];
   let role = normaliseRole(person.role);
   for (let step = 0; step < 6 && role !== ROLES.director; step += 1) {
     role = managerRoleFor(role);
-    const found = context.directory.filter((user) => normaliseRole(user.role) === role).sort((a, b) => a.userId - b.userId).find(usable);
-    if (found) return found;
+    above.push(...context.directory.filter((user) => normaliseRole(user.role) === role).sort((a, b) => a.userId - b.userId));
   }
-  return context.directory.filter((user) => normaliseRole(user.role) === ROLES.director).sort((a, b) => a.userId - b.userId).find(usable) ?? null;
+  above.push(...context.directory.filter((user) => normaliseRole(user.role) === ROLES.director).sort((a, b) => a.userId - b.userId));
+  const candidates = above.filter((user, index) => usable(user) && above.findIndex((other) => other.userId === user.userId) === index);
+  if (facts.signInTracking) {
+    const since = addDaysIso(facts.today, -NOTICE_RECENT_SIGN_IN_DAYS);
+    const recent = candidates.find((user) => (facts.lastSeenOn.get(user.userId) ?? "") >= since && facts.lastSeenOn.has(user.userId));
+    if (recent) return recent;
+  }
+  return (usable(manager) ? manager : undefined) ?? candidates[0] ?? null;
 }
 
 const ONCE_SQL = `INSERT dbo.CoverStillOutNotices (UserId, LeaveRequestId, LeaveEndDate, NotifiedUserId)
@@ -55,12 +82,12 @@ const ONCE_SQL = `INSERT dbo.CoverStillOutNotices (UserId, LeaveRequestId, Leave
 
 export async function sendStillOutNotices(
   connection: Connection,
-  input: { context: CoverContext; links: readonly ReportingLink[]; max: number; stillOut: readonly StillOut[] },
+  input: { context: CoverContext; facts: RecipientFacts; links: readonly ReportingLink[]; max: number; stillOut: readonly StillOut[] },
 ): Promise<StillOutNoticeReport> {
   const report: StillOutNoticeReport = { alreadyTold: 0, noRecipient: 0, policyOff: 0, sent: 0 };
   for (const person of input.stillOut.filter(dueForNotice)) {
     if (report.sent >= input.max) break;
-    const recipient = noticeRecipient(person, input.context, input.links);
+    const recipient = noticeRecipient(person, input.context, input.links, input.facts);
     if (!recipient) {
       report.noRecipient += 1;
       continue;

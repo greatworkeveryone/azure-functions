@@ -26,6 +26,12 @@ describe("migration 218", () => {
     expect(code).toMatch(/CreatedAt\s+DATETIME2\(3\)\s+NOT NULL CONSTRAINT DF_CoverStillOutNotices_CreatedAt DEFAULT SYSUTCDATETIME\(\)/);
   });
 
+  it("adds the per-person view marker additively, with a nullable baseline", () => {
+    expect(code).toMatch(/IF OBJECT_ID\('dbo\.CoverHandbackViews', 'U'\) IS NULL\s+BEGIN\s+CREATE TABLE dbo\.CoverHandbackViews/);
+    expect(code).toMatch(/BaselineAt\s+DATETIME2\(3\)\s+NULL/);
+    expect(code).toMatch(/ViewedAt\s+DATETIME2\(3\)\s+NOT NULL CONSTRAINT DF_CoverHandbackViews_ViewedAt DEFAULT SYSUTCDATETIME\(\)/);
+  });
+
   it("seeds the notice policy without overwriting an admin's edit", () => {
     expect(code).toContain("MERGE dbo.EscalationPolicies");
     expect(code).toContain("WHEN NOT MATCHED BY TARGET THEN");

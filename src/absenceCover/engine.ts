@@ -144,7 +144,7 @@ export async function runAbsenceCover(options: RunOptions): Promise<RunReport> {
   // Rule 4: one notice to the manager of each person still out after two business days. Live runs only; once each.
   if (mode === "live") {
     try {
-      const notices = await sendStillOutNotices(connection, { context: view.context, links: view.state.links, max: options.maxActions, stillOut: view.stillOut });
+      const notices = await sendStillOutNotices(connection, { context: view.context, facts: { lastSeenOn: view.state.lastSeenOn, signInTracking: view.inactivityAvailable, today: view.today }, links: view.state.links, max: options.maxActions, stillOut: view.stillOut });
       report.stillOutNoticed = notices.sent;
     } catch (error) {
       report.errors.push({ item: "still_out_notice", message: message(error) });
