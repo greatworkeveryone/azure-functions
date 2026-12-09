@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { ACTION_ROLES } from "./action-roles";
+import { rolesPassGate } from "./auth";
 import { isFacilitiesSide, NEEDS_ACKNOWLEDGEMENT_SQL, pickOwner, raiserStage, raiserTimeline, type OwnerCandidate } from "./raisedJobs";
 
 const person = (userId: number, over: Partial<OwnerCandidate> = {}): OwnerCandidate => ({ buildingJobs: 0, name: `P${userId}`, openJobs: 0, role: "facilities", userId, ...over });
@@ -64,5 +66,18 @@ describe("needsAcknowledgementSql", () => {
     expect(sql).toMatch(/j\.Status = N'New'/);
     expect(sql).toMatch(/j\.AcknowledgedAt IS NULL/);
     expect(sql).toMatch(/EventType = N'raised_by_staff'/);
+  });
+});
+
+describe("the baseline role that raises jobs", () => {
+  const baseline = ["user"];
+  it("can raise and read its own jobs", () => {
+    expect(rolesPassGate(baseline, ACTION_ROLES.raiseJob.gate)).toBe(true);
+    expect(ACTION_ROLES.raiseJob.routes).toEqual(["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports"]);
+  });
+
+  it("still cannot read, edit or archive any job, or touch a quote, purchase order, invoice or payment", () => {
+    const money = ["viewJobs", "editJobs", "archiveAnyJob", "createQuote", "manageQuotes", "approveQuote", "createPurchaseOrder", "managePurchaseOrders", "sendPurchaseOrder", "createInvoice", "viewInvoices", "approveInvoice", "recordPayment", "viewPayments", "viewJobDecisionHistory"] as const;
+    for (const capability of money) expect({ capability, passes: rolesPassGate(baseline, ACTION_ROLES[capability].gate) }).toEqual({ capability, passes: false });
   });
 });
