@@ -49,12 +49,33 @@ export function parseControlChange(body: unknown): Parsed<ControlChangeInput> {
   };
 }
 
-export function parsePause(body: unknown): Parsed<{ companyFileId: string | null; note: string; paused: boolean }> {
+export type PauseInput =
+  | { kind: "pause"; companyFileId: string | null; note: string | null }
+  | { kind: "resume"; companyFileId: string | null; note: string }
+  | { kind: "reason"; companyFileId: string | null; reason: string };
+
+export const MIN_PAUSE_REASON = 10;
+export const MAX_PAUSE_REASON = 500;
+
+/** Pausing needs no note (the reason is asked for straight afterwards); resuming still does. */
+export function parsePause(body: unknown): Parsed<PauseInput> {
   const b = (body ?? {}) as Record<string, unknown>;
-  if (typeof b.paused !== "boolean") return { error: "paused must be true or false", ok: false };
   const file = b.companyFileId ?? null;
   if (file !== null && (typeof file !== "string" || !GUID.test(file))) return { error: "companyFileId must be a MYOB company file id", ok: false };
+  const companyFileId = file ? file.toLowerCase() : null;
+  if (b.reasonForPause !== undefined) {
+    const text = typeof b.reasonForPause === "string" ? b.reasonForPause.trim() : "";
+    if (text.length < MIN_PAUSE_REASON || text.length > MAX_PAUSE_REASON) {
+      return { error: `The reason must be ${MIN_PAUSE_REASON} to ${MAX_PAUSE_REASON} characters`, ok: false };
+    }
+    return { ok: true, value: { companyFileId, kind: "reason", reason: text } };
+  }
+  if (typeof b.paused !== "boolean") return { error: "paused must be true or false", ok: false };
   const reason = note(b.note);
+  if (b.paused) {
+    if (b.note !== undefined && b.note !== null && b.note !== "" && !reason) return { error: "The note is too long", ok: false };
+    return { ok: true, value: { companyFileId, kind: "pause", note: reason } };
+  }
   if (!reason) return { error: "A note is required", ok: false };
-  return { ok: true, value: { companyFileId: file ? file.toLowerCase() : null, note: reason, paused: b.paused } };
+  return { ok: true, value: { companyFileId, kind: "resume", note: reason } };
 }

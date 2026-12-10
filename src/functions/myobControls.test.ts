@@ -26,7 +26,7 @@ jest.mock("../ledger/actor", () => ({
 }));
 jest.mock("../myob-controls-admin", () => {
   const actual = jest.requireActual("../myob-controls-admin");
-  return { ...actual, changeControl: jest.fn(), setPaused: jest.fn() };
+  return { ...actual, addPauseReason: jest.fn(), changeControl: jest.fn(), setPaused: jest.fn() };
 });
 jest.mock("../myob-controls-view", () => ({ loadControlsView: jest.fn().mockResolvedValue({ files: [], masterWritesEnabled: false }) }));
 
@@ -50,6 +50,7 @@ beforeEach(() => {
   auth.rolesForRequest.mockResolvedValue(["cfo"]);
   admin.changeControl.mockResolvedValue({ changed: true, row: { operation: "orders.create" }, seeded: false });
   admin.setPaused.mockResolvedValue({ files: [CF] });
+  admin.addPauseReason.mockResolvedValue({ files: [CF] });
 });
 
 describe("setMyobControl", () => {
@@ -142,9 +143,51 @@ describe("pauseMyob", () => {
     expect(admin.setPaused).not.toHaveBeenCalled();
   });
 
-  it("400s without a note or a boolean", async () => {
-    expect((await pauseMyob(post({ paused: true }), ctx)).status).toBe(400);
+  it("pauses at once with no note, and a note still works", async () => {
+    expect((await pauseMyob(post({ paused: true }), ctx)).status).toBe(200);
+    expect(admin.setPaused).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), { companyFileId: null, note: null, paused: true });
+    expect((await pauseMyob(post({ note: "Stop", paused: true }), ctx)).status).toBe(200);
+    expect(admin.setPaused).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), { companyFileId: null, note: "Stop", paused: true });
+  });
+
+  it("still demands a note to resume, and a boolean", async () => {
+    expect((await pauseMyob(post({ paused: false }), ctx)).status).toBe(400);
     expect((await pauseMyob(post({ note: "x", paused: "yes" }), ctx)).status).toBe(400);
+    expect(admin.setPaused).not.toHaveBeenCalled();
+  });
+
+  describe("reasonForPause", () => {
+    const REASON = "Duplicate bills seen in MYOB";
+
+    it.each(["cfo", "director", "admin"])("lets a %s give the reason, as its own entry", async (role) => {
+      auth.rolesForRequest.mockResolvedValue([role]);
+      const res = await pauseMyob(post({ reasonForPause: REASON }), ctx);
+      expect(res.status).toBe(200);
+      expect(admin.addPauseReason).toHaveBeenCalledWith(expect.anything(), expect.anything(), { companyFileId: null, kind: "reason", reason: REASON });
+      expect(admin.setPaused).not.toHaveBeenCalled();
+      expect(db.commitTransaction).toHaveBeenCalled();
+    });
+
+    it("403s a role that cannot pause", async () => {
+      auth.rolesForRequest.mockResolvedValue(["accounts_manager"]);
+      expect((await pauseMyob(post({ reasonForPause: REASON }), ctx)).status).toBe(403);
+      expect(admin.addPauseReason).not.toHaveBeenCalled();
+    });
+
+    it("400s a reason under 10 or over 500 characters", async () => {
+      expect((await pauseMyob(post({ reasonForPause: "too short" }), ctx)).status).toBe(400);
+      expect((await pauseMyob(post({ reasonForPause: "x".repeat(501) }), ctx)).status).toBe(400);
+      expect(admin.addPauseReason).not.toHaveBeenCalled();
+    });
+
+    it("409s with the server's sentence when the reason is already given or MYOB is not paused, and rolls back", async () => {
+      admin.addPauseReason.mockRejectedValue(new admin.MyobControlsError(409, "A reason was already given"));
+      const res = await pauseMyob(post({ reasonForPause: REASON }), ctx);
+      expect(res.status).toBe(409);
+      expect(JSON.stringify(res.jsonBody)).toContain("already given");
+      expect(db.commitTransaction).not.toHaveBeenCalled();
+      expect(db.rollbackTransaction).toHaveBeenCalled();
+    });
   });
 });
 

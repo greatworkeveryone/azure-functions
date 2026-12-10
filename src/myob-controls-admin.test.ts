@@ -3,7 +3,7 @@
 jest.mock("./db", () => ({ executeQuery: jest.fn() }));
 jest.mock("./ledger", () => ({ record: jest.fn().mockResolvedValue(undefined) }));
 
-import { canPauseMyob, changeControl, isMyobController, MyobControlsError, setPaused } from "./myob-controls-admin";
+import { addPauseReason, canPauseMyob, changeControl, isMyobController, MyobControlsError, setPaused } from "./myob-controls-admin";
 import type { LedgerActor } from "./ledger";
 
 const { executeQuery } = require("./db") as { executeQuery: jest.Mock };
@@ -213,6 +213,60 @@ describe("setPaused", () => {
 
     expect(result.files).toEqual([CF]);
     expect(record.mock.calls[0][1]).toMatchObject({ ruleApplied: "resume", subject: { id: `${CF}:*`, type: "myob_control" } });
+  });
+});
+
+describe("setPaused with no note", () => {
+  it("pauses and ledgers the pause as owing its reason", async () => {
+    world({ rows: [row()] });
+    const result = await setPaused(tx, JOHANNE, { companyFileId: null, note: null, paused: true });
+    expect(result.files).toEqual([CF]);
+    expect(record.mock.calls[0][1]).toMatchObject({ ruleApplied: "pause_reason_owed", after: { pausedAll: true } });
+    expect(record.mock.calls[0][1].reason).toBeTruthy();
+  });
+});
+
+describe("addPauseReason", () => {
+  const ledgerRow = (RuleApplied: string, Reason: string, ActorName = "Johanne") => ({ ActorName, OccurredAt: new Date("2026-12-10T01:00:00Z"), Reason, RuleApplied, SubjectId: `${CF}:*` });
+  function state(pausedFiles: string[], ledger: ReturnType<typeof ledgerRow>[]) {
+    executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+      if (/FROM dbo\.MyobControls/.test(sql)) return pausedFiles.map((CompanyFileId) => ({ CompanyFileId }));
+      if (/FROM dbo\.DecisionLedger/.test(sql)) return ledger;
+      return [];
+    });
+  }
+  const give = () => addPauseReason(tx, JOHANNE, { companyFileId: null, reason: "Duplicate bills seen in MYOB" });
+
+  it("ledgers the reason as its own new row while the pause owes it", async () => {
+    state([CF], [ledgerRow("pause_reason_owed", "Emergency pause.", "Sam")]);
+    expect((await give()).files).toEqual([CF]);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record.mock.calls[0][1]).toMatchObject({
+      action: "myob.control_change",
+      actor: JOHANNE,
+      reason: "Duplicate bills seen in MYOB",
+      ruleApplied: "pause_reason",
+      subject: { id: `${CF}:*`, type: "myob_control" },
+    });
+  });
+
+  it("409s when MYOB is not paused", async () => {
+    state([], []);
+    await expect(give()).rejects.toMatchObject({ status: 409 });
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("409s a second time, and says what the first reason was", async () => {
+    state([CF], [ledgerRow("pause_reason_owed", "Emergency pause."), ledgerRow("pause_reason", "Checking a duplicate", "Sam")]);
+    await expect(give()).rejects.toMatchObject({ message: expect.stringContaining("Checking a duplicate"), status: 409 });
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("does not owe a reason after a pause pressed with a note, or after a resume and a fresh pause", async () => {
+    state([CF], [ledgerRow("pause", "Stop: checking")]);
+    await expect(give()).rejects.toMatchObject({ status: 409 });
+    state([CF], [ledgerRow("pause_reason_owed", "x"), ledgerRow("pause_reason", "First reason here"), ledgerRow("resume", "Back"), ledgerRow("pause_reason_owed", "y")]);
+    await expect(give()).resolves.toEqual({ files: [CF] });
   });
 });
 

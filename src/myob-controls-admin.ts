@@ -14,6 +14,7 @@ import type { Connection } from "tedious";
 import { TYPES } from "tedious";
 import { executeQuery } from "./db";
 import { record, type LedgerActor } from "./ledger";
+import { loadPauseStatuses, PAUSE_OWED_RULE, PAUSE_REASON_PENDING, PAUSE_REASON_RULE, PAUSE_RULE } from "./myob-pause-status";
 import { BILLS_ENABLED } from "./myob/payloads";
 import {
   CONTROL_COLUMNS,
@@ -179,7 +180,7 @@ export async function changeControl(
 export async function setPaused(
   tx: Connection,
   actor: LedgerActor,
-  input: { companyFileId: string | null; note: string; paused: boolean },
+  input: { companyFileId: string | null; note: string | null; paused: boolean },
 ): Promise<{ files: string[] }> {
   const common = [param("Paused", TYPES.Bit, input.paused), param("UpdatedBy", TYPES.NVarChar, actor.name.slice(0, 200))];
   const rows = input.companyFileId
@@ -204,10 +205,53 @@ export async function setPaused(
       actor,
       after: { pausedAll: input.paused },
       before: { pausedAll: !input.paused },
-      reason: input.note,
-      ruleApplied: input.paused ? "pause" : "resume",
+      reason: input.note ?? PAUSE_REASON_PENDING,
+      ruleApplied: input.paused ? (input.note ? PAUSE_RULE : PAUSE_OWED_RULE) : "resume",
       subject: { id: `${file}:*`, type: "myob_control" },
     });
   }
   return { files };
+}
+
+/**
+ * Adds the reason for a pause that was pressed without one, as its own new
+ * ledger row (the pause row is never edited). Applies to every paused file that
+ * still owes it, or the one named. 409 when MYOB is not paused or the reason
+ * was already given; the error then carries the reason on file.
+ */
+export async function addPauseReason(
+  tx: Connection,
+  actor: LedgerActor,
+  input: { companyFileId: string | null; reason: string },
+): Promise<{ files: string[] }> {
+  const file = input.companyFileId?.toLowerCase() ?? null;
+  const locked = await executeQuery(
+    tx,
+    `SELECT CompanyFileId FROM dbo.MyobControls WITH (UPDLOCK, HOLDLOCK)
+      WHERE PausedAll = 1 AND (@CompanyFileId IS NULL OR CompanyFileId = @CompanyFileId)`,
+    [param("CompanyFileId", TYPES.NVarChar, file)],
+  );
+  const paused = [...new Set(locked.map((r) => String(r.CompanyFileId).toLowerCase()))];
+  if (paused.length === 0) throw new MyobControlsError(409, "MYOB is not paused, so there is no pause to give a reason for.");
+  const statuses = await loadPauseStatuses(tx);
+  const owing = paused.filter((id) => statuses.get(id)?.reasonOwed);
+  if (owing.length === 0) {
+    const given = statuses.get(paused[0]);
+    throw new MyobControlsError(
+      409,
+      given?.reason ? `A reason was already given${given.reasonBy ? ` by ${given.reasonBy}` : ""}: ${given.reason}` : "A reason was already given for this pause.",
+    );
+  }
+  for (const id of owing) {
+    await record(tx, {
+      action: "myob.control_change",
+      actor,
+      after: { pausedAll: true },
+      before: { pausedAll: true },
+      reason: input.reason,
+      ruleApplied: PAUSE_REASON_RULE,
+      subject: { id: `${id}:*`, type: "myob_control" },
+    });
+  }
+  return { files: owing };
 }

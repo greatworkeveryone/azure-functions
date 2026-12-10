@@ -19,6 +19,9 @@ beforeEach(() => {
         { CompanyFileId: DEMO, DailyCap: 3, DryRun: false, Enabled: true, Operation: "orders.create", PausedAll: true, RequireReview: true, RowVersion: Buffer.alloc(8, 1) },
       ];
     }
+    if (/FROM dbo\.DecisionLedger/.test(sql)) {
+      return [{ ActorName: "Sam", OccurredAt: new Date("2026-12-10T01:00:00Z"), Reason: "x", RuleApplied: "pause_reason_owed", SubjectId: `${DEMO}:*` }];
+    }
     if (/FROM dbo\.MyobApiLog/.test(sql)) return [{ Calls: 2, Method: "POST", Path: `/accountright/${DEMO}/Purchase/Order/Service` }];
     return [];
   });
@@ -35,6 +38,12 @@ describe("loadControlsView", () => {
     expect(view).toMatchObject({ configuredFileId: RP, linkedFileId: DEMO, masterWritesEnabled: false });
     expect(view.files.map((f) => f.companyFileId)).toEqual([DEMO, RP]);
     for (const file of view.files) expect(file.controls).toHaveLength(7);
+  });
+
+  it("says per paused file since when, by whom, and whether the reason is still owed", async () => {
+    const view = await loadControlsView({} as never, new Date("2026-10-14T01:00:00Z"));
+    expect(view.files[0].pause).toEqual({ pausedAt: "2026-12-10T01:00:00.000Z", pausedBy: "Sam", reason: null, reasonBy: null, reasonOwed: true });
+    expect(view.files[1].pause).toBeNull();
   });
 
   it("shows set-up rows with today's use, and defaults (all off) where nothing is set up", async () => {
