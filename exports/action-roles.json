@@ -1,4 +1,9 @@
 {
+  "addOwningEntity": [
+    "admin",
+    "director",
+    "facilities_manager"
+  ],
   "addQuoteContractor": [
     "accounts",
     "accounts_manager",

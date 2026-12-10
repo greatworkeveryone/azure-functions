@@ -12,7 +12,7 @@ import { AppRole } from "../auth";
 export {};
 
 const EXPORT = join(__dirname, "..", "..", "exports", "action-roles.json");
-const PINNED_SHA256 = "002652eb416d72fa91dfa91a9bd4ee43556647c4c17078569976cf515e6ae7ad";
+const PINNED_SHA256 = "6052aa9a37e48b99cf69f578bacf5c5d8a04cdcd999124e38f3bf44be93a74a3";
 const entries = Object.entries(ACTION_ROLES) as [string, ActionRoles][];
 
 describe("the export", () => {
@@ -29,7 +29,7 @@ describe("the export", () => {
 describe("the table", () => {
   // archiveJob's gate is editJobs; who may archive a job they didn't create is
   // archiveAnyJob's literal list, swept with a probe (action-roles.parity.test).
-  const SHARED_ROUTES: Record<string, string[]> = { archiveJob: ["archiveAnyJob", "editJobs"] };
+  const SHARED_ROUTES: Record<string, string[]> = { archiveJob: ["archiveAnyJob", "editJobs"], saveOwningEntity: ["addOwningEntity", "manageOwningEntities"] };
 
   it("lists each route under one capability only, but for a route whose inner check is a capability of its own", () => {
     const routes = entries.flatMap(([, entry]) => entry.routes);

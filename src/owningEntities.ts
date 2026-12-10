@@ -20,15 +20,25 @@ export function parseEntityVersion(value: unknown): string | null {
   return typeof value === "string" && /^[0-9a-f]{16}$/i.test(value) ? value.toLowerCase() : null;
 }
 
-/** An ABN: blank is none, otherwise 11 digits (spaces allowed), stored as "12 345 678 901". `undefined` means not valid. */
+export const ABN_MESSAGE = "That ABN does not look right. It is 11 digits, for example 51 824 753 556.";
+
+/** The ATO check: take 1 off the first digit, weight the 11 digits, and the sum must divide by 89. */
+export function abnChecksumOk(digits: string): boolean {
+  if (!/^\d{11}$/.test(digits)) return false;
+  const weights = [10, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19];
+  const sum = [...digits].reduce((total, d, i) => total + (i === 0 ? Number(d) - 1 : Number(d)) * weights[i], 0);
+  return sum % 89 === 0;
+}
+
+/** An ABN: blank is none, otherwise 11 digits that pass the checksum (spaces and dashes allowed), stored as "12 345 678 901". `undefined` means not valid. */
 export function parseAbn(value: unknown): string | null | undefined {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string") return undefined;
   const text = value.trim();
   if (!text) return null;
-  if (!/^[\d ]+$/.test(text)) return undefined;
-  const digits = text.replace(/ /g, "");
-  return digits.length === 11 ? `${digits.slice(0, 2)} ${digits.slice(2, 5)} ${digits.slice(5, 8)} ${digits.slice(8)}` : undefined;
+  if (!/^[\d \-]+$/.test(text)) return undefined;
+  const digits = text.replace(/[ -]/g, "");
+  return abnChecksumOk(digits) ? `${digits.slice(0, 2)} ${digits.slice(2, 5)} ${digits.slice(5, 8)} ${digits.slice(8)}` : undefined;
 }
 
 /** A MYOB company file id: blank is none; otherwise printable text up to 64 characters. `undefined` means not valid. */

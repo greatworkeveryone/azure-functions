@@ -87,6 +87,7 @@ const PROBES: Record<string, Probe> = {
     rows: (sql) => (/SELECT CreatedBy, CreatedById, IsArchived FROM Jobs/.test(sql) ? [{ CreatedBy: "Someone Else", CreatedById: "someone-else-oid", IsArchived: false }] : []),
   },
 };
+PROBES["manageOwningEntities:saveOwningEntity"] = { body: { owningEntityId: 2, name: "X", rowVersion: "00000000000007d1" }, rows: () => [] };
 const db = require("../db") as { executeQuery: jest.Mock };
 let body: Record<string, unknown> = {};
 

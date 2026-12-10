@@ -343,8 +343,13 @@ export const ACTION_ROLES = {
   },
   manageOwningEntities: {
     gate: [A.ADMIN, A.DIRECTOR],
-    routes: ["saveOwningEntity", "archiveOwningEntity", "restoreOwningEntity"],
-    why: "Keep the list of owning entities a building's registered owner is chosen from: add, rename, set ABN and MYOB company file, archive and restore. Admin and directors; no existing capability maps to exactly that pair for a register list (editBuildingRegister also admits the facilities manager, who only chooses from the list). getOwningEntities is read through viewBuildingRegister; the counts, ABN and archived rows go to this capability only.",
+    routes: ["saveOwningEntity", "archiveOwningEntity", "restoreOwningEntity", "mergeOwningEntity"],
+    why: "Keep the list of owning entities a building's registered owner is chosen from: rename, set ABN and MYOB company file, merge two entities, archive and restore (saveOwningEntity with an id is this capability; a create is addOwningEntity). Admin and directors; no existing capability maps to exactly that pair for a register list (editBuildingRegister also admits the facilities manager, who may only add a new one). getOwningEntities is read through viewBuildingRegister; the counts, ABN and archived rows go to this capability only.",
+  },
+  addOwningEntity: {
+    gate: MANAGE_ASSET_TYPES_ROLES,
+    routes: ["saveOwningEntity"],
+    why: "Add a new owning entity from the building owner picker (saveOwningEntity without an id; with an id it needs manageOwningEntities). Same people as editBuildingRegister, so a facilities manager is not stuck when an owner is missing; create only, no MYOB company file, audited with who added it.",
   },
   manageManualBuildings: {
     gate: [A.ADMIN],

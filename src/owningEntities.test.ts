@@ -9,8 +9,10 @@ describe("owning entity input", () => {
     expect(parseEntityName(5)).toBeNull();
   });
   it("formats an ABN, treats blank as none and refuses anything else", () => {
-    expect(parseAbn("12345678901")).toBe("12 345 678 901");
-    expect(parseAbn("12 345 678 901")).toBe("12 345 678 901");
+    expect(parseAbn("51824753556")).toBe("51 824 753 556");
+    expect(parseAbn("51 824 753 556")).toBe("51 824 753 556");
+    expect(parseAbn("51-824-753-556")).toBe("51 824 753 556");
+    expect(parseAbn("51 824 753 557")).toBeUndefined();
     expect(parseAbn("")).toBeNull();
     expect(parseAbn(undefined)).toBeNull();
     expect(parseAbn("1234")).toBeUndefined();

@@ -1,6 +1,7 @@
 import { HttpRequest, type InvocationContext } from "@azure/functions";
 import { AppRole } from "../auth";
 import { executeQuery } from "../db";
+import { mergeOwningEntity } from "./mergeOwningEntity";
 import { archiveOwningEntity, getOwningEntities, restoreOwningEntity, saveOwningEntity } from "./owningEntities";
 
 jest.mock("@azure/functions", () => ({ ...jest.requireActual("@azure/functions"), app: { http: jest.fn() } }));
@@ -46,10 +47,24 @@ describe("who", () => {
     roles = [role];
     expect((await saveOwningEntity(json({ name: "Acme" }), context)).status).toBe(201);
   });
-  it.each([AppRole.FACILITIES, AppRole.FACILITIES_APPROVAL, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.USER])("refuses %s every write, before any query", async (role) => {
+  it.each([AppRole.FACILITIES, AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.USER])("refuses %s every write, before any query", async (role) => {
     roles = [role];
-    for (const handler of [saveOwningEntity, archiveOwningEntity, restoreOwningEntity])
-      expect((await handler(json({ name: "Acme", owningEntityId: 2, rowVersion: VERSION }), context)).status).toBe(403);
+    for (const handler of [saveOwningEntity, archiveOwningEntity, restoreOwningEntity, mergeOwningEntity])
+      expect((await handler(json({ name: "Acme", owningEntityId: 2, fromEntityId: 2, intoEntityId: 3, rowVersion: VERSION }), context)).status).toBe(403);
+    expect(query).not.toHaveBeenCalled();
+  });
+  it("lets a facilities manager add an owner (no MYOB link, audited as added from the picker) but nothing else", async () => {
+    roles = [AppRole.FACILITIES_APPROVAL];
+    handlers = (sql) => (sql.includes("FROM dbo.MyobCompanyFiles WHERE") ? [] : undefined);
+    expect((await saveOwningEntity(json({ name: "Acme", myobCompanyFileId: "nope" }), context)).status).toBe(201);
+    const insert = query.mock.calls.find(([, sql]) => String(sql).includes("INSERT dbo.OwningEntities"));
+    expect(insert?.[2]?.find((p) => p.name === "File")?.value).toBeNull();
+    const audit = query.mock.calls.find(([, sql]) => String(sql).includes("INSERT dbo.OwningEntityAudit"));
+    expect(String(audit?.[2]?.find((p) => p.name === "Detail")?.value)).toContain('"addedFromPicker":true');
+    query.mockClear();
+    for (const handler of [archiveOwningEntity, restoreOwningEntity, mergeOwningEntity])
+      expect((await handler(json({ owningEntityId: 2, fromEntityId: 2, intoEntityId: 3, rowVersion: VERSION }), context)).status).toBe(403);
+    expect((await saveOwningEntity(json({ name: "Acme 2", owningEntityId: 2, rowVersion: VERSION }), context)).status).toBe(403);
     expect(query).not.toHaveBeenCalled();
   });
   it("lets a building-register reader read, with names only and no archived rows or counts", async () => {
@@ -67,6 +82,14 @@ describe("who", () => {
     expect(res.jsonBody).toMatchObject({ entities: [{ abn: "12 345 678 901", buildingCount: 4, rowVersion: VERSION, myobCompanyFileName: "RP Holdings" }], companyFiles: [{ id: "f1", name: "RP Holdings" }] });
     expect(query.mock.calls[0][2]?.find((p) => p.name === "All")?.value).toBe(true);
   });
+  it("names the buildings each entity is used by, for a manager only", async () => {
+    handlers = (sql) => (sql.includes("BuildingCount") ? [entity({ BuildingCount: 1 })] : sql.includes("FROM dbo.BuildingRegister r LEFT JOIN dbo.Buildings") ? [{ OwningEntityId: 2, BuildingId: 7, BuildingName: "Tower A" }] : undefined);
+    const res = await getOwningEntities(new HttpRequest({ method: "GET", url: "http://localhost/api/x" }), context);
+    expect(res.jsonBody).toMatchObject({ entities: [{ buildings: [{ buildingId: 7, name: "Tower A" }] }] });
+    roles = [AppRole.FACILITIES];
+    const reader = await getOwningEntities(new HttpRequest({ method: "GET", url: "http://localhost/api/x" }), context);
+    expect(JSON.stringify(reader.jsonBody)).not.toContain("Tower A");
+  });
 });
 
 describe("save", () => {
@@ -83,7 +106,7 @@ describe("save", () => {
     expect((await saveOwningEntity(json({ name: "ACME PTY LTD" }), context)).status).toBe(409);
   });
   it("creates with an audit row, and a stale change is a 409", async () => {
-    expect((await saveOwningEntity(json({ name: "Acme", abn: "12345678901" }), context)).status).toBe(201);
+    expect((await saveOwningEntity(json({ name: "Acme", abn: "51824753556" }), context)).status).toBe(201);
     expect(sqls().some((s) => s.includes("INSERT dbo.OwningEntityAudit"))).toBe(true);
     handlers = (sql) => (sql.startsWith("UPDATE e SET Name") ? [] : undefined);
     expect((await saveOwningEntity(json({ name: "Acme 2", owningEntityId: 2, rowVersion: VERSION }), context)).status).toBe(409);
@@ -112,5 +135,37 @@ describe("archive and restore", () => {
     expect((await archiveOwningEntity(json({ owningEntityId: 2, rowVersion: VERSION }), context)).status).toBe(404);
     handlers = () => undefined;
     expect((await restoreOwningEntity(json({ owningEntityId: 2, rowVersion: VERSION }), context)).status).toBe(409);
+  });
+});
+
+describe("merge", () => {
+  const MERGE = { fromEntityId: 2, intoEntityId: 3, rowVersion: VERSION };
+  const building = { BuildingId: 7, ProfileJson: JSON.stringify({ ownershipEntity: "Acme P/L", owningEntityId: 2, notes: "keep" }), Revision: 4 };
+  it("rejects missing, equal or malformed ids before any query", async () => {
+    for (const bad of [{}, { ...MERGE, intoEntityId: 2 }, { ...MERGE, rowVersion: "x" }, { ...MERGE, fromEntityId: "2" }])
+      expect((await mergeOwningEntity(json(bad), context)).status).toBe(400);
+    expect(query).not.toHaveBeenCalled();
+  });
+  it("moves each building by positive selection, audits each move and the merge, archives the source, deletes nothing", async () => {
+    handlers = (sql) => (sql.includes("FROM dbo.BuildingRegister WITH") ? [building] : undefined);
+    const res = await mergeOwningEntity(json(MERGE), context);
+    expect(res).toMatchObject({ status: 200, jsonBody: { merged: true, buildingsMoved: 1 } });
+    const all = sqls();
+    expect(all.some((s) => s.includes("WHERE OwningEntityId=@From"))).toBe(true);
+    expect(all.filter((s) => s.includes("INSERT dbo.OwningEntityAudit"))).toHaveLength(2);
+    expect(all.filter((s) => s.includes("INSERT dbo.BuildingRegisterAudit"))).toHaveLength(1);
+    expect(all.some((s) => s.includes("SET ArchivedAt=SYSUTCDATETIME()"))).toBe(true);
+    expect(all.some((s) => /\bDELETE\b|<>\s*@From|NOT IN/i.test(s))).toBe(false);
+    const update = query.mock.calls.find(([, sql]) => String(sql).startsWith("UPDATE dbo.BuildingRegister"));
+    const after = JSON.parse(String(update?.[2]?.find((p) => p.name === "After")?.value));
+    expect(after).toMatchObject({ owningEntityId: 3, ownershipEntity: "Acme Pty Ltd", notes: "keep" });
+    expect(update?.[2]?.find((p) => p.name === "Revision")?.value).toBe(5);
+  });
+  it("is a 409 when the source version is stale or the target is archived, and moves nothing", async () => {
+    handlers = (sql) => (sql.startsWith("UPDATE e SET ArchivedAt") ? [] : undefined);
+    expect((await mergeOwningEntity(json(MERGE), context)).status).toBe(409);
+    handlers = (sql) => (sql.includes("WITH (UPDLOCK,HOLDLOCK)") ? [entity({ ArchivedAt: new Date() })] : undefined);
+    expect((await mergeOwningEntity(json(MERGE), context)).status).toBe(409);
+    expect(sqls().some((s) => s.startsWith("UPDATE dbo.BuildingRegister"))).toBe(false);
   });
 });

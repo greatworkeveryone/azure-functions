@@ -9,9 +9,10 @@ import { TYPES } from "tedious";
 import type { Connection } from "tedious";
 import { ACTION_ROLES } from "../action-roles";
 import { authorizeWrite, badRequest, conflict, inTransaction, notFound, readJsonBody, txFail, txOk, type Caller } from "../assetRegisterSupport";
-import { errorResponse, rolesForRequest, rolesPassGate } from "../auth";
+import { errorResponse, forbiddenResponse, rolesForRequest, rolesPassGate, type AppRole } from "../auth";
 import { closeConnection, createRequestConnection, executeQuery, type SqlParam, type SqlRow } from "../db";
 import {
+  ABN_MESSAGE,
   parseAbn,
   parseCompanyFileId,
   parseEntityId,
@@ -21,13 +22,13 @@ import {
 } from "../owningEntities";
 import { rowVersionHex } from "../tenancyScheduleWrite";
 
-const int = (name: string, value: number | null): SqlParam => ({ name, type: TYPES.Int, value });
-const str = (name: string, value: string | null): SqlParam => ({ name, type: TYPES.NVarChar, value });
-const hex = (name: string, value: string): SqlParam => ({ name, type: TYPES.VarChar, value });
+export const int = (name: string, value: number | null): SqlParam => ({ name, type: TYPES.Int, value });
+export const str = (name: string, value: string | null): SqlParam => ({ name, type: TYPES.NVarChar, value });
+export const hex = (name: string, value: string): SqlParam => ({ name, type: TYPES.VarChar, value });
 
-const COLUMNS = `e.OwningEntityId,e.Name,e.Abn,e.MyobCompanyFileId,f.Name AS MyobCompanyFileName,e.ArchivedAt,e.ArchivedBy,e.RowVer,e.UpdatedAt,e.UpdatedBy`;
-const FROM = `FROM dbo.OwningEntities e LEFT JOIN dbo.MyobCompanyFiles f ON f.CompanyFileId=e.MyobCompanyFileId`;
-const VERSION_OK = "e.RowVer=CONVERT(BINARY(8),@Version,2)";
+export const COLUMNS = `e.OwningEntityId,e.Name,e.Abn,e.MyobCompanyFileId,f.Name AS MyobCompanyFileName,e.ArchivedAt,e.ArchivedBy,e.RowVer,e.UpdatedAt,e.UpdatedBy`;
+export const FROM = `FROM dbo.OwningEntities e LEFT JOIN dbo.MyobCompanyFiles f ON f.CompanyFileId=e.MyobCompanyFileId`;
+export const VERSION_OK = "e.RowVer=CONVERT(BINARY(8),@Version,2)";
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
 
 function present(r: SqlRow, manager: boolean, count?: number) {
@@ -46,15 +47,14 @@ function present(r: SqlRow, manager: boolean, count?: number) {
   };
 }
 
-interface State {
+export interface State {
   caller: Caller;
   connection: Connection;
   manager: boolean;
 }
 type Work = (request: HttpRequest, state: State) => Promise<HttpResponseInit>;
 
-async function withOwningEntities(request: HttpRequest, ctx: InvocationContext, write: boolean, work: Work): Promise<HttpResponseInit> {
-  const gate = write ? ACTION_ROLES.manageOwningEntities.gate : ACTION_ROLES.viewBuildingRegister.gate;
+export async function withOwningEntities(request: HttpRequest, ctx: InvocationContext, gate: readonly AppRole[], work: Work): Promise<HttpResponseInit> {
   const auth = await authorizeWrite(request, gate);
   if (!auth.ok) return auth.response;
   let connection: Connection | undefined;
@@ -75,7 +75,7 @@ async function withOwningEntities(request: HttpRequest, ctx: InvocationContext, 
   }
 }
 
-async function audit(s: State, id: number, action: string, detail: unknown) {
+export async function audit(s: State, id: number, action: string, detail: unknown) {
   await executeQuery(
     s.connection,
     "INSERT dbo.OwningEntityAudit (OwningEntityId,Action,DetailJson,ActorName,ActorOid) VALUES (@Id,@Action,@Detail,@Name,@Oid)",
@@ -83,7 +83,7 @@ async function audit(s: State, id: number, action: string, detail: unknown) {
   );
 }
 
-async function lockedEntity(s: State, id: number) {
+export async function lockedEntity(s: State, id: number) {
   const from = FROM.replace("dbo.OwningEntities e", "dbo.OwningEntities e WITH (UPDLOCK,HOLDLOCK)");
   return (await executeQuery(s.connection, `SELECT ${COLUMNS} ${from} WHERE e.OwningEntityId=@Id`, [int("Id", id)]))[0];
 }
@@ -104,7 +104,7 @@ async function companyFileMissing(s: State, id: string | null) {
 }
 
 export async function getOwningEntities(req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> {
-  return withOwningEntities(req, ctx, false, async (request, s) => {
+  return withOwningEntities(req, ctx, ACTION_ROLES.viewBuildingRegister.gate, async (request, s) => {
     // ABN, counts, MYOB links and archived entities are for those who manage the list; a reader gets the live names.
     const all = s.manager && request.query.get("includeArchived") === "true";
     const rows = await executeQuery(
@@ -118,18 +118,36 @@ export async function getOwningEntities(req: HttpRequest, ctx: InvocationContext
           name: String(r.Name ?? r.CompanyFileId),
         }))
       : [];
-    return { status: 200, jsonBody: { entities: rows.map((r) => present(r, s.manager, Number(r.BuildingCount))), companyFiles } };
+    const using = new Map<number, { buildingId: number; name: string }[]>();
+    if (s.manager) {
+      const places = await executeQuery(
+        s.connection,
+        "SELECT r.OwningEntityId,r.BuildingId,b.BuildingName FROM dbo.BuildingRegister r LEFT JOIN dbo.Buildings b ON b.BuildingID=r.BuildingId WHERE r.OwningEntityId IS NOT NULL ORDER BY b.BuildingName,r.BuildingId",
+      );
+      for (const p of places) {
+        const list = using.get(Number(p.OwningEntityId)) ?? [];
+        list.push({ buildingId: Number(p.BuildingId), name: String(p.BuildingName ?? `Building ${p.BuildingId}`) });
+        using.set(Number(p.OwningEntityId), list);
+      }
+    }
+    return {
+      status: 200,
+      jsonBody: { entities: rows.map((r) => ({ ...present(r, s.manager, Number(r.BuildingCount)), ...(s.manager ? { buildings: using.get(Number(r.OwningEntityId)) ?? [] } : {}) })), companyFiles },
+    };
   });
 }
 
+// A create is open to everyone who can edit the building register (addOwningEntity), so the owner picker is never a
+// dead end; a change to an existing entity needs manageOwningEntities, and a creator cannot set the MYOB company file.
 export async function saveOwningEntity(req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> {
-  return withOwningEntities(req, ctx, true, async (request, s) => {
+  return withOwningEntities(req, ctx, ACTION_ROLES.addOwningEntity.gate, async (request, s) => {
     const body = await readJsonBody(request);
+    if (body?.owningEntityId !== undefined && !s.manager) return forbiddenResponse("Only an admin or director can change an owner on the list");
     const name = parseEntityName(body?.name);
     if (!name) return badRequest("Give the entity a name of up to 240 characters");
     const abn = parseAbn(body?.abn);
-    if (abn === undefined) return badRequest("An ABN is 11 digits");
-    const file = parseCompanyFileId(body?.myobCompanyFileId);
+    if (abn === undefined) return badRequest(ABN_MESSAGE);
+    const file = s.manager ? parseCompanyFileId(body?.myobCompanyFileId) : null;
     if (file === undefined) return badRequest("Choose a MYOB company file from the list");
     const id = body?.owningEntityId === undefined ? null : parseEntityId(body.owningEntityId);
     if (body?.owningEntityId !== undefined && !id) return badRequest("Entity ID is not valid");
@@ -145,7 +163,7 @@ export async function saveOwningEntity(req: HttpRequest, ctx: InvocationContext)
           [str("Name", name), str("Abn", abn), str("File", file), str("By", s.caller.name)],
         );
         const created = Number(made[0].OwningEntityId);
-        await audit(s, created, "created", { name, abn, myobCompanyFileId: file });
+        await audit(s, created, "created", { name, abn, myobCompanyFileId: file, addedBy: s.caller.name, addedFromPicker: !s.manager });
         return txOk({ owningEntityId: created });
       }
       const row = await lockedEntity(s, id);
@@ -168,7 +186,7 @@ export async function saveOwningEntity(req: HttpRequest, ctx: InvocationContext)
 }
 
 export async function archiveOwningEntity(req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> {
-  return withOwningEntities(req, ctx, true, async (request, s) => {
+  return withOwningEntities(req, ctx, ACTION_ROLES.manageOwningEntities.gate, async (request, s) => {
     const body = await readJsonBody(request);
     const id = parseEntityId(body?.owningEntityId);
     const version = parseEntityVersion(body?.rowVersion);
@@ -193,7 +211,7 @@ export async function archiveOwningEntity(req: HttpRequest, ctx: InvocationConte
 
 /** Brings an archived entity back. Refused while another live entity has its name. */
 export async function restoreOwningEntity(req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> {
-  return withOwningEntities(req, ctx, true, async (request, s) => {
+  return withOwningEntities(req, ctx, ACTION_ROLES.manageOwningEntities.gate, async (request, s) => {
     const body = await readJsonBody(request);
     const id = parseEntityId(body?.owningEntityId);
     const version = parseEntityVersion(body?.rowVersion);
