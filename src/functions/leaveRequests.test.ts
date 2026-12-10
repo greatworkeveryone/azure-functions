@@ -268,7 +268,7 @@ describe("an approver who is away, back tomorrow", () => {
 
     const response = await createLeaveRequest(req({ kind: "annual_leave", startDate: "2026-12-14", endDate: "2026-12-14", hours: 8 }), context);
 
-    expect(response.jsonBody).toMatchObject({ coverNotices: ["Manager is on leave until Thursday 10 December. This goes to Other instead."], notified: true });
+    expect(response.jsonBody).toMatchObject({ coverNotices: ["Manager is on leave until Thursday 10 December. This goes to Other instead.", "Other has been told."], notified: true });
     const sent = jest.mocked(raiseApproval).mock.calls[0][1];
     expect(sent.userTargets).toEqual([2]);
     // The cover must be someone the leave rules accept as approver, never the requester.
@@ -286,7 +286,7 @@ describe("an approver who is away, back tomorrow", () => {
 
     const response = await createLeaveRequest(req({ kind: "annual_leave", startDate: "2026-12-15", endDate: "2026-12-15", hours: 8 }), context);
 
-    expect(response.jsonBody).toMatchObject({ coverNotices: ["Manager is on leave until Thursday 10 December. This goes to Other instead."], notified: false });
+    expect(response.jsonBody).toMatchObject({ coverNotices: ["Manager is on leave until Thursday 10 December. This goes to Other instead.", "Other has not been emailed. Tell them it is waiting under To review."], notified: false });
     expect(jest.mocked(coverForSend).mock.calls[0][1]).toEqual([2]);
     expect(jest.mocked(coverForSend).mock.calls[0][2]).toMatchObject({ senderUserId: 1, type: "leave_approval" });
   });

@@ -10,7 +10,7 @@ import {
   txOk,
 } from "../assetRegisterSupport";
 import { eligibleManager, LEAVE_READ_ROLES, leaveApprovers, parseLeave } from "../leavePolicy";
-import { coverForSend, noticesFromContext, senderNotices } from "../absenceCover/sendCover";
+import { coverForSend, coverToldLine, noticesFromContext, senderNotices, storedRedirects } from "../absenceCover/sendCover";
 import { loadPeople, peopleAudit } from "../peopleWorkflow";
 import { APPROVAL_POLICIES, APPROVAL_SUBJECTS } from "../escalation/approvals/policies";
 import { raiseApproval } from "../escalation/approvals/raise";
@@ -110,10 +110,14 @@ export async function createLeaveRequest(
       });
       notified = row?.notificationState === "sent";
       coverNotices = noticesFromContext(row?.context);
+      const told = coverToldLine(storedRedirects(row?.context), notified);
+      if (told) coverNotices.push(told);
       if (!row) {
         // The chase is switched off or failed: the requester is still told who the request will be decided by.
         const plan = await coverForSend(conn, made.approvers.map((approver) => approver.id), { eligible: coverEligible, senderUserId: made.requesterId, type: "leave_approval" });
         coverNotices = senderNotices(plan.redirects);
+        const told = coverToldLine(plan.redirects, false);
+        if (told) coverNotices.push(told);
       }
     }
     return { status: 201, jsonBody: { ...result.value, approvers: made?.approvers.map((approver) => approver.name) ?? [], coverNotices, notified } };

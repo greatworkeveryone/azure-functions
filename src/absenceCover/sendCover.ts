@@ -188,6 +188,24 @@ export async function coverForSend(connection: Connection, userIds: readonly num
 /** The sender's sentences, one per redirect. */
 export const senderNotices = (redirects: readonly CoverRedirect[]): string[] => redirects.map((redirect) => senderText(redirect));
 
+/**
+ * The line after the sender's sentences that says whether the cover knows: "Bea has been told." or, when nobody could be
+ * emailed, "Bea has not been emailed. Tell them it is waiting under To review." Null when nothing went to a cover.
+ */
+export function coverToldLine(redirects: readonly Pick<CoverRedirect, "source" | "toName">[], notified: boolean): string | null {
+  const names = [...new Set(redirects.filter((redirect) => redirect.toName !== null && redirect.source !== "same_level").map((redirect) => firstName(redirect.toName as string)))];
+  if (names.length === 0) return null;
+  const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return notified ? `${who} ${names.length === 1 ? "has" : "have"} been told.` : `${who} ${names.length === 1 ? "has" : "have"} not been emailed. Tell them it is waiting under To review.`;
+}
+
+/** The redirects a row stored in its context, in the shape coverToldLine reads. */
+export function storedRedirects(context: Record<string, unknown> | null | undefined): Pick<CoverRedirect, "source" | "toName">[] {
+  const list = context?.coverRedirects;
+  if (!Array.isArray(list)) return [];
+  return list.map((entry) => ({ source: ((entry as Partial<CoverRedirect> | null)?.source ?? null) as CoverRedirect["source"], toName: typeof (entry as Partial<CoverRedirect> | null)?.toName === "string" ? ((entry as CoverRedirect).toName) : null }));
+}
+
 /** The sender's sentences from a row's stored redirects (context.coverRedirects). */
 export function noticesFromContext(context: Record<string, unknown> | null | undefined): string[] {
   const list = context?.coverRedirects;

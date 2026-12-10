@@ -237,7 +237,7 @@ export function detectAbsences(input: DetectInput): Detection {
       leaveRequestId: null,
       name: staff.name,
       quietBusinessDays: quiet,
-      reason: `Has not signed in since ${displayDate(lastSeen)} (${quiet} business days)`,
+      reason: `Has not signed in since ${displayDay(lastSeen)}`,
       reasonCode: "no_sign_in",
       ref: `inactive:${lastSeen}`,
       returnDate: null,
