@@ -272,6 +272,16 @@ describe("takeBackItem: send-time rows and the cover", () => {
   });
 });
 
+describe("buildHandback: who the caller is covering", () => {
+  it("names the people whose work is still with the caller, with how many and until when", async () => {
+    store.listRecentActions.mockResolvedValue([row({ coverActionId: 7, fromUserId: 2, itemId: "12", toUserId: 1 }), row({ coverActionId: 8, fromUserId: 2, itemId: "13", toUserId: 1 })]);
+    db.executeQuery.mockResolvedValueOnce([{ Holder: 1, Id: 12 }]);
+    const result = await buildHandback(conn, fay);
+    expect(result.covering).toEqual([{ count: 1, name: "Max Manager", until: "2026-11-02" }]);
+    expect(result.items).toEqual([]);
+  });
+});
+
 describe("dismissHandback", () => {
   it("stamps the person's own row, and adds the row when they have none yet", async () => {
     db.executeQuery.mockReset().mockResolvedValueOnce([{ UserId: 1 }]);

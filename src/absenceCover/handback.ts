@@ -60,7 +60,17 @@ export interface HandbackItemDto {
   summary: string | null;
 }
 
+/** Someone the caller is covering for right now: their work that is still with the caller. */
+export interface CoveringForDto {
+  count: number;
+  name: string;
+  /** The first business day they are back (YYYY-MM-DD), when known. */
+  until: string | null;
+}
+
 export interface HandbackDto {
+  /** Who the caller is covering for, so My work can say which of the work is someone else's. */
+  covering: CoveringForDto[];
   /** When they pressed "Got it" on the day-one panel; items that moved or changed after it show again. */
   dismissedAt: string | null;
   items: HandbackItemDto[];
@@ -164,7 +174,9 @@ export async function buildHandback(connection: Connection, caller: CoverCaller)
   const takenBack = new Set(recent.filter((row) => row.action === "taken_back" && row.relatedActionId !== null).map((row) => row.relatedActionId as number));
   const mine = recent.filter((row) => row.fromUserId === caller.userId && (row.action === "reassigned" || row.action === "escalated") && !row.dryRun && !takenBack.has(row.coverActionId));
   const names = new Map(absences.state.directory.map((user) => [user.userId, user.name]));
+  const toMe = recent.filter((row) => row.toUserId === caller.userId && row.fromUserId !== caller.userId && (row.action === "reassigned" || row.action === "escalated") && !row.dryRun && !takenBack.has(row.coverActionId));
   const still = await stillWithCover(connection, mine);
+  const stillMine = await stillWithCover(connection, toMe);
   const now = new Date();
   // "New since they last looked" only means something once they are back; while away nothing is marked.
   const since = returned ? await visitBaseline(connection, caller.userId, now) : null;
@@ -203,7 +215,13 @@ export async function buildHandback(connection: Connection, caller: CoverCaller)
       summary,
     });
   }
-  return { dismissedAt: dismissedAt === null ? null : dismissedAt.toISOString(), items, returned };
+  const covering = new Map<number, CoveringForDto>();
+  for (const row of toMe.filter((candidate) => stillMine.has(`${candidate.itemType}:${candidate.itemId}`))) {
+    const entry = covering.get(row.fromUserId) ?? { count: 0, name: names.get(row.fromUserId) ?? "a colleague", until: row.returnDate };
+    entry.count += 1;
+    covering.set(row.fromUserId, entry);
+  }
+  return { covering: [...covering.values()], dismissedAt: dismissedAt === null ? null : dismissedAt.toISOString(), items, returned };
 }
 
 /**
