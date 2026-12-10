@@ -11,12 +11,38 @@ import { executeQuery } from "../db";
 import { Sentry } from "../sentry";
 import type { CoverCaller } from "./access";
 import type { CoverActionRow } from "./coverActionStore";
+import { displayDay } from "./absence";
 import { COVER_ACTOR_NAME } from "./types";
 
 export interface ItemChange {
   at: string;
   by: string;
+  /** What kind of change it was, for the one-line head of the row ("Bea finished it on Thu 3 Dec"). */
+  kind: "assigned" | "done" | "note" | "update";
   text: string;
+}
+
+const firstName = (name: string): string => name.trim().split(/\s+/)[0] || name;
+
+/** The plain words for one history line: who did what, with no status codes. Free text a person wrote is kept as written. */
+export function plainChange(event: { eventType: string | null; newAssignee: string | null; newStatus: string | null; text: string }): Pick<ItemChange, "kind" | "text"> {
+  const text = event.text.slice(0, 300);
+  if (event.newStatus === "Done") return { kind: "done", text: "Finished the job." };
+  if (event.eventType === "assignment_change") return { kind: "assigned", text: event.newAssignee ? `Handed the job to ${event.newAssignee}.` : text };
+  if (event.eventType === "comment") return { kind: "note", text };
+  return { kind: "update", text };
+}
+
+/** "Bea finished it on Thu 3 Dec": the latest change in a line, or null when nothing changed. */
+export function changeHeadline(changes: readonly ItemChange[]): string | null {
+  const last = changes[changes.length - 1];
+  if (!last) return null;
+  const who = firstName(last.by);
+  const day = displayDay(last.at.slice(0, 10));
+  if (last.kind === "done") return `${who} finished it on ${day}`;
+  if (last.kind === "assigned") return `${who} handed it on on ${day}`;
+  if (last.kind === "note") return `${who} added a note on ${day}`;
+  return `${who} updated it on ${day}`;
 }
 
 const VISIT_HOURS = 12;
@@ -49,7 +75,7 @@ export async function loadJobChanges(connection: Connection, rows: readonly Cove
   const ids = jobs.map((row) => Number(row.itemId)).filter((id) => Number.isInteger(id));
   const events = await executeQuery(
     connection,
-    `SELECT JobID, CreatedBy, [Text], CreatedAt FROM dbo.JobEvents
+    `SELECT JobID, CreatedBy, [Text], CreatedAt, EventType, NewStatus, NewAssignee FROM dbo.JobEvents
       WHERE JobID IN (SELECT CAST([value] AS INT) FROM OPENJSON(@Ids)) AND CreatedBy <> @System
       ORDER BY CreatedAt ASC`,
     [
@@ -60,7 +86,11 @@ export async function loadJobChanges(connection: Connection, rows: readonly Cove
   for (const row of jobs) {
     const mine = events
       .filter((event) => String(event.JobID) === row.itemId && (event.CreatedAt as Date).getTime() > row.createdAt.getTime())
-      .map((event): ItemChange => ({ at: (event.CreatedAt as Date).toISOString(), by: String(event.CreatedBy), text: String(event.Text ?? "").slice(0, 300) }));
+      .map((event): ItemChange => ({
+        at: (event.CreatedAt as Date).toISOString(),
+        by: String(event.CreatedBy),
+        ...plainChange({ eventType: (event.EventType as string | null | undefined) ?? null, newAssignee: (event.NewAssignee as string | null | undefined) ?? null, newStatus: (event.NewStatus as string | null | undefined) ?? null, text: String(event.Text ?? "") }),
+      }));
     out.set(row.coverActionId, mine.slice(-MAX_CHANGES));
   }
   return out;

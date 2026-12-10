@@ -121,7 +121,7 @@ describe("detectAbsences: no sign-in", () => {
     const { absent } = detect({ lastSeenOn: new Map([[7, "2026-10-20"]]) });
     expect(absent).toHaveLength(1);
     expect(absent[0]).toMatchObject({ endDate: null, kind: "inactive", quietBusinessDays: 3, reasonCode: "no_sign_in", ref: "inactive:2026-10-20", returnDate: null, userId: 7 });
-    expect(absent[0].reason).toBe("Has not signed in since 20/10/2026 (3 business days)");
+    expect(absent[0].reason).toBe("Has not signed in since Tuesday 20 October");
   });
 
   it("does not call them inactive one day short, or with a longer setting", () => {
@@ -199,7 +199,7 @@ it("lists people by name", () => {
 
 describe("neutralReason: the only words other people read", () => {
   it("is the first name and the date they are back, for leave", () => {
-    expect(neutralReason({ name: "Fay Facilities", returnDate: "2026-11-02" })).toBe("Covering while Fay is away until 02/11");
+    expect(neutralReason({ name: "Fay Facilities", returnDate: "2026-11-02" })).toBe("Covering while Fay is away until Monday 2 November");
   });
 
   it("is unavailable, with no date, when nobody knows when they are back", () => {

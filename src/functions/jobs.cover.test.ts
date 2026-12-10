@@ -80,7 +80,7 @@ function given(previous: Record<string, unknown>, owner: Record<string, unknown>
 const update = (body: Record<string, unknown>) => upsertJob(post({ JobID: 9, ...body }) as HttpRequest, ctx);
 
 
-const REDIRECT = { coverLine: "Covering for Sam, away until 30/10.", fromName: "Sam", fromUserId: 8, notBackYet: false, source: "team_manager", toName: "Max", toUserId: 6, until: "2026-10-30" };
+const REDIRECT = { coverLine: "Covering for Sam, away until Friday 30 October.", fromName: "Sam", fromUserId: 8, notBackYet: false, source: "team_manager", toName: "Max", toUserId: 6, until: "2026-10-30" };
 
 describe("handing a job to somebody who is away", () => {
   it("hands it to their cover instead, tells the sender, and writes both names into the job's history", async () => {
@@ -89,9 +89,10 @@ describe("handing a job to somebody who is away", () => {
     expect(response.status).toBe(200);
     const params = Object.fromEntries((callsMatching(db.executeQuery, UPDATE_JOB)[0][2] as { name: string; value: unknown }[]).map((param) => [param.name, param.value]));
     expect(params).toMatchObject({ AssignedTo: "Max", AssignedToUserID: 6 });
-    expect((response.jsonBody as { coverNotices: string[] }).coverNotices).toEqual(["Sam is away until 30/10/2026. This goes to Max instead."]);
+    expect((response.jsonBody as { coverNotices: string[] }).coverNotices).toEqual(["Sam is on leave until Friday 30 October. Job #9 went to Max instead."]);
     const event = callsMatching(db.executeQuery, /INSERT INTO JobEvents \(JobID, CreatedBy, \[Text\], EventType\) VALUES \(@JobID, @CreatedBy, @Text, N'comment'\)/)[0][2] as { name: string; value: unknown }[];
-    expect(event.find((param) => param.name === "Text")?.value).toBe("Handed to Max instead of Sam. Covering for Sam, away until 30/10.");
+    expect(event.find((param) => param.name === "Text")?.value).toBe("Handed to Max instead of Sam. Covering for Sam, away until Friday 30 October.");
+    expect(callsMatching(db.executeQuery, /INSERT INTO dbo\.CoverActions/)).toHaveLength(1);
     expect(cover.coverForSend.mock.calls[0][1]).toEqual([8]);
     expect(cover.coverForSend.mock.calls[0][2]).toMatchObject({ capability: "editJobs", type: "job" });
   });

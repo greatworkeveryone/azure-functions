@@ -29,6 +29,7 @@ import { findLiveEscalation, listActiveUsers } from "../escalation/store";
 import type { DirectoryUser, EscalationRow } from "../escalation/types";
 import { ADMIN_KIND } from "../jobKinds";
 import { newCorrelationId, record, type LedgerActor } from "../ledger";
+import { recordSendCover } from "../absenceCover/recordSendCover";
 import { coverNamed, loadCoverQuietly, redirectContext } from "../escalation/coverAtSend";
 import type { CoverRedirect } from "../absenceCover/sendCover";
 import { executeQuery } from "../db";
@@ -168,6 +169,8 @@ export async function requestDecision(connection: Connection, context: RequestCo
     });
 
     const label = jobLabel({ buildingName: job.buildingName, jobId: job.jobId, title: job.title });
+    // The person asked who was away is on the cover ledger for this request, so they see it and can take it back.
+    await recordSendCover(connection, redirects, { dueAt: schedule.respondBy, id: requestId, label: `Decision on ${label}: ${oneLine(parsed.question)}`, type: "decision_request" }, { name: actor.name, userId: actor.userId });
     const raised = await raiseWithin(connection, {
       actor,
       context: {

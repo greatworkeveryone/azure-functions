@@ -186,15 +186,16 @@ describe("who may be given an email", () => {
 });
 
 describe("giving an email to somebody who is away (notes/m2)", () => {
-  const redirect = { coverLine: "Covering for Fay, away until 30/10.", fromName: "Fay Facilities", fromUserId: 1, notBackYet: false, source: "team_manager", toName: "Sam Facilities", toUserId: 7, until: "2026-10-30" };
+  const redirect = { coverLine: "Covering for Fay, away until Friday 30 October.", fromName: "Fay Facilities", fromUserId: 1, notBackYet: false, source: "team_manager", toName: "Sam Facilities", toUserId: 7, until: "2026-10-30" };
 
   it("gives it to their cover as it is assigned, tells the manager, and records both names in the reason", async () => {
     cover.coverForSend.mockResolvedValue({ redirects: [redirect], userIds: [7] });
     const result = await assignEmail(connection, input(), ACTOR, NOW);
-    expect(result).toMatchObject({ ok: true, value: { assigneeName: "Sam Facilities", assigneeUserId: 7, coverNotices: ["Fay Facilities is away until 30/10/2026. This goes to Sam Facilities instead."] } });
+    expect(result).toMatchObject({ ok: true, value: { assigneeName: "Sam Facilities", assigneeUserId: 7, coverNotices: ["Fay is on leave until Friday 30 October. This goes to Sam instead."] } });
+    expect(writesTo(/INSERT INTO dbo\.CoverActions/)).toHaveLength(1);
     const [update] = writesTo(/UPDATE dbo\.Emails/);
     expect(update.params).toMatchObject({ UserId: 7 });
-    expect(String(update.params.Reason)).toContain("Covering for Fay, away until 30/10. Fay Facilities was chosen first.");
+    expect(String(update.params.Reason)).toContain("Covering for Fay, away until Friday 30 October. Fay Facilities was chosen first.");
     expect(cover.coverForSend.mock.calls[0][2]).toMatchObject({ capability: "promoteEmail", senderUserId: 2, type: "email" });
   });
 

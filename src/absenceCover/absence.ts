@@ -35,7 +35,7 @@ import type { AbsentPerson } from "./types";
 export function neutralReason(person: { name: string; returnDate: string | null }): string {
   const first = person.name.trim().split(/\s+/)[0] || "them";
   if (person.returnDate === null) return `Covering while ${first} is unavailable`;
-  return `Covering while ${first} is away until ${displayDate(person.returnDate).slice(0, 5)}`;
+  return `Covering while ${first} is away until ${displayDay(person.returnDate)}`;
 }
 
 export interface LeaveFact {
@@ -60,6 +60,16 @@ export interface StaffFact {
 export function displayDate(iso: string): string {
   const [year, month, day] = iso.split("-");
   return `${day}/${month}/${year}`;
+}
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** "Monday 14 December": the one way a day is written in words other people read (the same as the screens' formatDay). */
+export function displayDay(iso: string): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return `${DAY_NAMES[weekday]} ${day} ${MONTH_NAMES[month - 1]}`;
 }
 
 /** The first business day after `endDate`. */
@@ -227,7 +237,7 @@ export function detectAbsences(input: DetectInput): Detection {
       leaveRequestId: null,
       name: staff.name,
       quietBusinessDays: quiet,
-      reason: `Has not signed in since ${displayDate(lastSeen)} (${quiet} business days)`,
+      reason: `Has not signed in since ${displayDay(lastSeen)}`,
       reasonCode: "no_sign_in",
       ref: `inactive:${lastSeen}`,
       returnDate: null,

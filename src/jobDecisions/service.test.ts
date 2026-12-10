@@ -175,9 +175,10 @@ describe("requestDecision: somebody asked is away (notes/m2)", () => {
     expect(raise.mock.calls[0][1]).toMatchObject({ userTargets: [4, 5] });
     expect(raise.mock.calls[0][1].context).toMatchObject({ coverRedirects: [{ fromName: "Cam", toName: "Kirstin", toUserId: 4 }] });
     expect(JSON.parse(String(db.executeQuery.mock.calls.find((call) => /INSERT INTO dbo\.JobDecisionRequests/.test(String(call[1])))?.[2].find((param: { name: string }) => param.name === "DecisionMakers").value))).toMatchObject({ userIds: [4, 5] });
-    expect(outcome.redirects.map((entry) => senderText(entry))).toEqual(["Cam is away until 13/10/2026. This goes to Kirstin instead."]);
+    expect(outcome.redirects.map((entry) => senderText(entry))).toEqual(["Cam is on leave until Tuesday 13 October. This goes to Kirstin instead."]);
+    expect(db.executeQuery.mock.calls.some((call) => /INSERT INTO dbo\.CoverActions/.test(String(call[1])))).toBe(true);
     const history = db.executeQuery.mock.calls.find((call) => /INSERT INTO dbo\.JobEvents/.test(String(call[1])));
-    expect(history?.[2].find((param: { name: string }) => param.name === "Text").value).toBe("The decision request goes to Kirstin instead of Cam. Covering for Cam, away until 13/10.");
+    expect(history?.[2].find((param: { name: string }) => param.name === "Text").value).toBe("The decision request goes to Kirstin instead of Cam. Covering for Cam, away until Tuesday 13 October.");
   });
 
   it("asks nobody extra and says nothing when everybody asked is in", async () => {
@@ -299,10 +300,10 @@ describe("requestDecision", () => {
       const input = raise.mock.calls[0][1];
       expect(input.urgent).toBe(true);
       expect(world.requests[0]).toMatchObject({ AutoEscalate: true, Tier: "urgent" });
-      expect(world.requests[0].RespondBy).toEqual(new Date("2026-10-13T07:30:00Z")); // Tue 13 Oct 17:00 Darwin
+      expect(world.requests[0].RespondBy).toEqual(new Date("2026-10-13T07:30:00Z")); // Tuesday 13 October 17:00 Darwin
       expect(input.context).toMatchObject({
         decision: { autoEscalate: true },
-        schedule: { escalateAt: "2026-10-13T23:00:00.000Z", remindAt: ["2026-10-12T23:30:00.000Z"] }, // Tue 13 Oct 09:00 Darwin
+        schedule: { escalateAt: "2026-10-13T23:00:00.000Z", remindAt: ["2026-10-12T23:30:00.000Z"] }, // Tuesday 13 October 09:00 Darwin
       });
       expect(input.dueAt).toEqual(new Date("2026-10-13T23:00:00Z")); // Wed 14 Oct 08:30 Darwin
       expect(outcome.request.autoEscalate).toBe(true);

@@ -23,6 +23,7 @@ import "./adapters";
 import { requireAdapter, type EscalationAdapter } from "./adapters/registry";
 import { addClockHours, holidaysFromEnv } from "./businessTime";
 import { fallbackEmailsByRole } from "./config";
+import { recordSendCover } from "../absenceCover/recordSendCover";
 import { coverizeTarget, coverNamed, loadCoverQuietly, redirectContext } from "./coverAtSend";
 import type { CoverRedirect, SendNeed } from "../absenceCover/sendCover";
 import { isDecisionRow, isNextStepRow, ladderOf, type LadderRaiser } from "./decisionRows";
@@ -242,6 +243,8 @@ function composeSummary(input: Pick<RaiseInput, "headline" | "summary">, subject
   return text.slice(0, SUMMARY_MAX_CHARS);
 }
 
+const sentBy = (actor: LedgerActor): { name: string | null; userId: number | null } => (actor.kind === "system" ? { name: null, userId: null } : { name: actorName(actor), userId: actorUserId(actor) });
+
 /** Where an escalation would go, without writing anything (the dialog's preview). */
 export async function previewTarget(
   connection: Connection,
@@ -395,6 +398,8 @@ async function writeRaise(connection: Connection, plan: RaisePlan): Promise<Esca
   const id = await insertEscalation(connection, values);
   const inserted = await reload(connection, id);
   await adapter.onChange?.(connection, inserted);
+  // Whoever was away is on the cover ledger for this row, so they see it and can take it back (never blocks the raise).
+  await recordSendCover(connection, plan.redirects, { dueAt: inserted.dueAt, id, label: inserted.summary, type: "escalation" }, sentBy(input.actor));
   const flagged = target.noIndependentTarget;
   await record(
     connection,
@@ -1100,6 +1105,7 @@ export async function escalateFurther(connection: Connection, input: EscalateFur
     const superseded = await reload(connection, locked.escalationId);
     const created = await reload(connection, newId);
     await adapter.onChange?.(connection, created);
+    await recordSendCover(connection, covered.redirects, { dueAt: created.dueAt, id: newId, label: created.summary, type: "escalation" }, sentBy(input.actor));
 
     await record(
       connection,

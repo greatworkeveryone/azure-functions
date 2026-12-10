@@ -4,13 +4,14 @@
 // it is once per move. It decides nothing and stays in For you until the sender resolves it.
 
 import { TYPES } from "tedious";
+import { displayDay } from "../../absenceCover/absence";
 import { executeQuery } from "../../db";
 import type { EscalationAdapter } from "./registry";
 
 export const ABSENCE_SENDER_TOLD_SUBJECT = "absence_sender_told";
 
 const idOf = (subjectId: string): number | null => (/^\d{1,15}$/.test(subjectId) ? Number(subjectId) : null);
-const dmy = (iso: string): string => iso.split("-").reverse().join("/");
+const firstName = (name: string): string => name.trim().split(/\s+/)[0] || name;
 
 export const absenceSenderToldAdapter: EscalationAdapter = {
   subjectType: ABSENCE_SENDER_TOLD_SUBJECT,
@@ -36,12 +37,12 @@ export const absenceSenderToldAdapter: EscalationAdapter = {
     );
     const row = rows[0];
     if (!row) return null;
-    const when = typeof row.ReturnDate === "string" ? ` until ${dmy(row.ReturnDate)}` : "";
-    const who = row.ToName ? String(row.ToName) : "the next person up";
+    const when = typeof row.ReturnDate === "string" ? ` until ${displayDay(row.ReturnDate)}` : "";
+    const who = row.ToName ? firstName(String(row.ToName)) : "the next person up";
     return {
       buildingId: null,
       context: { coverActionId: id, itemType: String(row.ItemType) },
-      summary: `${row.FromName} is away${when}. Your ${String(row.ItemLabel).slice(0, 200)} went to ${who} instead.`.slice(0, 400),
+      summary: `${firstName(String(row.FromName))} is on leave${when}. Your ${String(row.ItemLabel).slice(0, 200)} went to ${who} instead.`.slice(0, 400),
     };
   },
 

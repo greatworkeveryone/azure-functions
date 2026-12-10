@@ -6,6 +6,7 @@
 import { absenceCoverAdapter } from "./absenceCover";
 import { absenceSenderToldAdapter } from "./absenceSenderTold";
 import { absenceStillOutAdapter } from "./absenceStillOut";
+import { absenceTakenBackAdapter } from "./absenceTakenBack";
 import { approvalAttributionAdapter } from "./approvalAttribution";
 import { broadcastAdapter } from "./broadcast";
 import { contractorContactAdapter } from "./contractorContact";
@@ -25,6 +26,7 @@ import { tenancyAdapter } from "./tenancy";
 registerAdapter(absenceCoverAdapter);
 registerAdapter(absenceSenderToldAdapter);
 registerAdapter(absenceStillOutAdapter);
+registerAdapter(absenceTakenBackAdapter);
 registerAdapter(approvalAttributionAdapter);
 registerAdapter(broadcastAdapter);
 registerAdapter(contractorContactAdapter);

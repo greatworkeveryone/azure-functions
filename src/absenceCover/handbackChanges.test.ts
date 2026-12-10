@@ -49,7 +49,7 @@ describe("loadJobChanges", () => {
       { CreatedAt: new Date("2026-10-28T00:00:00Z"), CreatedBy: "Max Manager", JobID: 99, Text: "someone else's job" },
     ]);
     const result = await loadJobChanges(conn, [row, { ...row, coverActionId: 101, itemId: "13", itemType: "email" } as CoverActionRow]);
-    expect(result.get(100)).toEqual([{ at: "2026-10-28T00:00:00.000Z", by: "Max Manager", text: "Plumber booked" }]);
+    expect(result.get(100)).toEqual([{ kind: "update" as const, at: "2026-10-28T00:00:00.000Z", by: "Max Manager", text: "Plumber booked" }]);
     expect(result.has(101)).toBe(false);
     expect(sqlOf(0)).toContain("CreatedBy <> @System");
     expect(JSON.parse(String(db.executeQuery.mock.calls[0][2][0].value))).toEqual([12]);
@@ -62,7 +62,7 @@ describe("loadJobChanges", () => {
 });
 
 describe("the AI handover note", () => {
-  const changes = [{ at: "2026-10-28T00:00:00.000Z", by: "Max", text: "Plumber booked" }];
+  const changes = [{ kind: "update" as const, at: "2026-10-28T00:00:00.000Z", by: "Max", text: "Plumber booked" }];
 
   it("is off by default and when only AI is on: nothing is called", async () => {
     expect(handoverSummaryOn({})).toBe(false);
