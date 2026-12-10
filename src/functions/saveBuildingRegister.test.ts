@@ -87,3 +87,43 @@ it("rolls back the coverage update when writing its audit fails", async () => {
   expect(rollbackTransaction).toHaveBeenCalledTimes(1);
   expect(commitTransaction).not.toHaveBeenCalled();
 });
+describe("owning entity", () => {
+  const withEntity = (entity: Record<string, unknown> | undefined, current: number | null = null) =>
+    query.mockImplementation(async (_c, sql) => {
+      if (sql.includes("FROM dbo.Buildings")) return [{ BuildingID: -7 }];
+      if (sql.includes("FROM dbo.OwningEntities")) return entity ? [entity] : [];
+      if (sql.includes("FROM dbo.BuildingRegister")) return [{ Revision: 0, ProfileJson: "{}", OwningEntityId: current }];
+      return [];
+    });
+  const saved = () => {
+    const [, , params] = query.mock.calls.find(([, sql]) => sql.startsWith("UPDATE dbo.BuildingRegister") || sql.startsWith("INSERT dbo.BuildingRegister("))!;
+    return Object.fromEntries((params ?? []).map((p) => [p.name, p.value]));
+  };
+  it("rejects a non-numeric id before a transaction, and an unknown or archived entity inside it", async () => {
+    expect((await saveBuildingRegister(request({ profile: { owningEntityId: "3" } }), context)).status).toBe(400);
+    expect(beginTransaction).not.toHaveBeenCalled();
+    withEntity(undefined);
+    expect((await saveBuildingRegister(request({ profile: { owningEntityId: 3 } }), context)).status).toBe(400);
+    withEntity({ Name: "Old Co", ArchivedAt: new Date() });
+    expect((await saveBuildingRegister(request({ profile: { owningEntityId: 3 } }), context)).status).toBe(400);
+    expect(rollbackTransaction).toHaveBeenCalledTimes(2);
+  });
+  it("writes the id and the entity's name over whatever text was sent", async () => {
+    withEntity({ Name: "Acme Pty Ltd", ArchivedAt: null });
+    expect((await saveBuildingRegister(request({ profile: { owningEntityId: 3, ownershipEntity: "forged" } }), context)).status).toBe(200);
+    const params = saved();
+    expect(params.Entity).toBe(3);
+    expect(JSON.parse(params.Plan as string)).toMatchObject({ owningEntityId: 3, ownershipEntity: "Acme Pty Ltd" });
+  });
+  it("keeps an entity the building already has after it was archived, so other fields can still be saved", async () => {
+    withEntity({ Name: "Old Co", ArchivedAt: new Date() }, 3);
+    expect((await saveBuildingRegister(request({ profile: { owningEntityId: 3 } }), context)).status).toBe(200);
+    expect(saved().Entity).toBe(3);
+  });
+  it("clears the id with null and keeps the sent text for the older readers", async () => {
+    withEntity(undefined, 3);
+    expect((await saveBuildingRegister(request({ profile: { owningEntityId: null, ownershipEntity: "Legacy Co" } }), context)).status).toBe(200);
+    expect(saved().Entity).toBeNull();
+    expect(JSON.parse(saved().Plan as string).ownershipEntity).toBe("Legacy Co");
+  });
+});

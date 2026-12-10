@@ -21,7 +21,7 @@ export async function getBuildingRegister(
     const params = [{ name: "Building", type: TYPES.Int, value: buildingId }];
     const rows = await executeQuery(
       connection,
-      "SELECT b.BuildingID,r.ProfileJson,r.Revision,r.UpdatedAt,r.UpdatedBy FROM dbo.Buildings b LEFT JOIN dbo.BuildingRegister r ON r.BuildingId=b.BuildingID WHERE b.BuildingID=@Building",
+      "SELECT b.BuildingID,r.ProfileJson,r.Revision,r.UpdatedAt,r.UpdatedBy,r.OwningEntityId,e.Name AS OwningEntityName,e.ArchivedAt AS OwningEntityArchivedAt FROM dbo.Buildings b LEFT JOIN dbo.BuildingRegister r ON r.BuildingId=b.BuildingID LEFT JOIN dbo.OwningEntities e ON e.OwningEntityId=r.OwningEntityId WHERE b.BuildingID=@Building",
       params,
     );
     if (!rows.length) return notFound("Building unavailable");
@@ -31,12 +31,18 @@ export async function getBuildingRegister(
       "SELECT TOP(20) Revision,ActorName,CreatedAt FROM dbo.BuildingRegisterAudit WHERE BuildingId=@Building ORDER BY AuditId DESC",
       params,
     );
+    const profile = current.ProfileJson ? withProfileDefaults(JSON.parse(current.ProfileJson)) : emptyBuildingProfile();
+    // The column is the truth for the chosen entity; its current name replaces the text saved with the profile.
+    const entityId = current.OwningEntityId ?? null;
+    if (entityId !== null) Object.assign(profile, { owningEntityId: entityId, ownershipEntity: String(current.OwningEntityName) });
+    else profile.owningEntityId = null;
     return {
       status: 200,
       headers: { "Cache-Control": "no-store" },
       jsonBody: {
         buildingId,
-        profile: current.ProfileJson ? withProfileDefaults(JSON.parse(current.ProfileJson)) : emptyBuildingProfile(),
+        profile,
+        owningEntity: entityId === null ? null : { id: entityId, name: String(current.OwningEntityName), archived: current.OwningEntityArchivedAt !== null && current.OwningEntityArchivedAt !== undefined },
         revision: current.Revision ?? 0,
         updatedAt: current.UpdatedAt ?? null,
         updatedBy: current.UpdatedBy ?? null,

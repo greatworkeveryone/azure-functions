@@ -47,15 +47,31 @@ export async function saveBuildingRegister(
       const before = (
         await executeQuery(
           conn,
-          "SELECT ProfileJson,Revision FROM dbo.BuildingRegister WITH (UPDLOCK,HOLDLOCK) WHERE BuildingId=@Building",
+          "SELECT ProfileJson,Revision,OwningEntityId FROM dbo.BuildingRegister WITH (UPDLOCK,HOLDLOCK) WHERE BuildingId=@Building",
           params,
         )
       )[0];
       if ((before?.Revision ?? 0) !== input.revision)
         return txFail(conflict("Building details changed. Reload before saving."));
+      // The chosen owner must be a live entity, or the one this building already has (archived since). The text the
+      // profile keeps for older readers is then the entity's name, whatever the browser sent.
+      let profile = input.profile;
+      if (profile.owningEntityId !== null) {
+        const entity = (
+          await executeQuery(
+            conn,
+            "SELECT Name,ArchivedAt FROM dbo.OwningEntities WITH (UPDLOCK,HOLDLOCK) WHERE OwningEntityId=@Entity",
+            [{ name: "Entity", type: TYPES.Int, value: profile.owningEntityId }],
+          )
+        )[0];
+        const unchanged = (before?.OwningEntityId ?? null) === profile.owningEntityId;
+        if (!entity || (entity.ArchivedAt && !unchanged)) return txFail(badRequest("Choose an owner from the list"));
+        profile = { ...profile, ownershipEntity: String(entity.Name) };
+      }
       const revision = input.revision + 1;
       params.push(
-        { name: "Plan", type: TYPES.NVarChar, value: JSON.stringify(input.profile) },
+        { name: "Plan", type: TYPES.NVarChar, value: JSON.stringify(profile) },
+        { name: "Entity", type: TYPES.Int, value: profile.owningEntityId },
         { name: "Revision", type: TYPES.Int, value: revision },
         { name: "Actor", type: TYPES.NVarChar, value: auth.caller.name },
         { name: "Oid", type: TYPES.NVarChar, value: auth.caller.oid },
@@ -64,8 +80,8 @@ export async function saveBuildingRegister(
       await executeQuery(
         conn,
         before
-          ? "UPDATE dbo.BuildingRegister SET ProfileJson=@Plan,Revision=@Revision,UpdatedAt=SYSUTCDATETIME(),UpdatedBy=@Actor,UpdatedByOid=@Oid WHERE BuildingId=@Building"
-          : "INSERT dbo.BuildingRegister(BuildingId,ProfileJson,Revision,UpdatedBy,UpdatedByOid) VALUES (@Building,@Plan,@Revision,@Actor,@Oid)",
+          ? "UPDATE dbo.BuildingRegister SET ProfileJson=@Plan,OwningEntityId=@Entity,Revision=@Revision,UpdatedAt=SYSUTCDATETIME(),UpdatedBy=@Actor,UpdatedByOid=@Oid WHERE BuildingId=@Building"
+          : "INSERT dbo.BuildingRegister(BuildingId,ProfileJson,OwningEntityId,Revision,UpdatedBy,UpdatedByOid) VALUES (@Building,@Plan,@Entity,@Revision,@Actor,@Oid)",
         params,
       );
       await executeQuery(

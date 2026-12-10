@@ -367,6 +367,10 @@
     "director",
     "facilities_manager"
   ],
+  "manageOwningEntities": [
+    "admin",
+    "director"
+  ],
   "manageProcedureEndorsement": [
     "cfo",
     "director"

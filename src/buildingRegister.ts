@@ -27,7 +27,10 @@ export interface BuildingAccessNotes {
 }
 export const ACCESS_NOTE_KEYS = ["afterHoursEntry", "alarmPanel", "loadingDock", "carPark", "masterKeys"] as const;
 export interface BuildingProfile {
+  /** The registered owner as text: the chosen entity's name when owningEntityId is set, the older free text otherwise. */
   ownershipEntity: string;
+  /** dbo.OwningEntities row chosen from Admin → Owning entities; null while the building has only the older text. */
+  owningEntityId: number | null;
   legalDescription: string;
   landAreaSqm: number | null;
   grossFloorAreaSqm: number | null;
@@ -46,6 +49,7 @@ export const emptyAccessNotes = (): BuildingAccessNotes => ({
 });
 export const emptyBuildingProfile = (): BuildingProfile => ({
   ownershipEntity: "",
+  owningEntityId: null,
   legalDescription: "",
   landAreaSqm: null,
   grossFloorAreaSqm: null,
@@ -72,6 +76,11 @@ const area = (v: unknown) => {
   if (v === undefined || v === null || v === "") return null;
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 1e9)
     throw new Error("Areas must be positive square metres");
+  return v;
+};
+const owningEntityId = (v: unknown) => {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "number" || !Number.isInteger(v) || v <= 0 || v > 2147483647) throw new Error("Choose an owner from the list");
   return v;
 };
 const row = (v: unknown): Record<string, unknown> => {
@@ -154,6 +163,7 @@ export function parseBuildingProfile(body: Record<string, unknown>): {
       ...base,
       accessNotes,
       ownershipEntity: text(p.ownershipEntity, 240, "Ownership entity"),
+      owningEntityId: owningEntityId(p.owningEntityId),
       legalDescription: text(p.legalDescription, 2000, "Legal description"),
       notes: text(p.notes, 6000, "Notes"),
       landAreaSqm: area(p.landAreaSqm),

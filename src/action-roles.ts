@@ -341,6 +341,11 @@ export const ACTION_ROLES = {
     routes: ["upsertDefectsPeriod", "archiveDefectsPeriod"],
     why: "Add, edit and archive defects periods, and book inside one with a reason.",
   },
+  manageOwningEntities: {
+    gate: [A.ADMIN, A.DIRECTOR],
+    routes: ["saveOwningEntity", "archiveOwningEntity", "restoreOwningEntity"],
+    why: "Keep the list of owning entities a building's registered owner is chosen from: add, rename, set ABN and MYOB company file, archive and restore. Admin and directors; no existing capability maps to exactly that pair for a register list (editBuildingRegister also admits the facilities manager, who only chooses from the list). getOwningEntities is read through viewBuildingRegister; the counts, ABN and archived rows go to this capability only.",
+  },
   manageManualBuildings: {
     gate: [A.ADMIN],
     routes: ["upsertManualBuilding"],
@@ -698,7 +703,7 @@ export const ACTION_ROLES = {
   manageStaffReporting: { gate: [A.CFO,A.DIRECTOR], routes: ["getStaffReporting", "saveStaffReporting"], why: "CFO reporting controls for leave routing; no money or timesheet authority changes." },
   viewBuildingRegister: {
     gate: VIEW_ASSETS_ROLES,
-    routes: ["getBuildingRegister", "getBuildingDirectory"],
+    routes: ["getBuildingRegister", "getBuildingDirectory", "getOwningEntities"],
     why: "Read building, lot and contact details, and who is on which level (getBuildingDirectory: names, areas and the on-site contact only; lease end is added for TENANCY_DESK callers); existing operational-reader roles.",
   },
   editBuildingRegister: {
