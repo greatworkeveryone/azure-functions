@@ -7,6 +7,7 @@
 import type { Connection } from "tedious";
 import { ABSENCE_COVER_SUBJECT } from "../../escalation/adapters/absenceCover";
 import { ABSENCE_SENDER_TOLD_SUBJECT } from "../../escalation/adapters/absenceSenderTold";
+import { ABSENCE_TAKEN_BACK_SUBJECT } from "../../escalation/adapters/absenceTakenBack";
 import { raiseWithin } from "../../escalation/engine";
 import { EscalationError } from "../../escalation/errors";
 import { COVER_ACTOR_NAME } from "../types";
@@ -63,6 +64,39 @@ export async function raiseSenderNotice(connection: Connection, input: SenderNot
       subjectId: String(input.coverActionId),
       subjectType: ABSENCE_SENDER_TOLD_SUBJECT,
       userTargets: [input.senderUserId],
+    });
+    return async () => {
+      await raised.announce();
+    };
+  } catch (error) {
+    if (error instanceof EscalationError && (error.code === "policy_inactive" || error.code === "unknown_policy")) return async () => undefined;
+    throw error;
+  }
+}
+
+export interface TakenBackNoticeInput {
+  coverUserId: number;
+  deepLink: string;
+  /** The taken_back ledger row. */
+  takenBackActionId: number;
+}
+
+/**
+ * The cover is told once, in the app, that what she was covering was taken back by the person it was for (otherwise
+ * the item just vanishes from her list). Raised inside the take-back's transaction; the email goes out after the
+ * commit. A switched-off or not-yet-seeded policy means no notice, not no take-back.
+ */
+export async function raiseTakenBackNotice(connection: Connection, input: TakenBackNoticeInput): Promise<() => Promise<void>> {
+  try {
+    const raised = await raiseWithin(connection, {
+      actor: { kind: "system", name: COVER_ACTOR_NAME },
+      context: { deepLink: input.deepLink },
+      coverAtSend: false,
+      policyKey: "cover.taken_back",
+      skipConditionCheck: true,
+      subjectId: String(input.takenBackActionId),
+      subjectType: ABSENCE_TAKEN_BACK_SUBJECT,
+      userTargets: [input.coverUserId],
     });
     return async () => {
       await raised.announce();

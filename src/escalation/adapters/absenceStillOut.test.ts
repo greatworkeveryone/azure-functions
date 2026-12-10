@@ -16,7 +16,7 @@ describe("the absence_still_out adapter", () => {
   it("describes the notice in plain words, with the day the leave ended and no sign-in date", async () => {
     db.executeQuery.mockResolvedValue([{ DisplayName: "Fay Facilities", LeaveEndDate: "2026-10-23", UserId: 1 }]);
     const summary = await absenceStillOutAdapter.loadSummary(conn, "41");
-    expect(summary?.summary).toBe("Cover is still in place for Fay Facilities: their leave ended on 23/10/2026 and they have not signed in since");
+    expect(summary?.summary).toBe("Fay is not back yet: their leave ended Fri 23 Oct and they have not signed in since. Their cover is still receiving their work. Check they are back, or extend their leave.");
     expect(summary?.context).toEqual({ leaveEndDate: "2026-10-23", userId: 1 });
   });
 

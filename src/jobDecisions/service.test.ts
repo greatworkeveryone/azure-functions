@@ -175,9 +175,10 @@ describe("requestDecision: somebody asked is away (notes/m2)", () => {
     expect(raise.mock.calls[0][1]).toMatchObject({ userTargets: [4, 5] });
     expect(raise.mock.calls[0][1].context).toMatchObject({ coverRedirects: [{ fromName: "Cam", toName: "Kirstin", toUserId: 4 }] });
     expect(JSON.parse(String(db.executeQuery.mock.calls.find((call) => /INSERT INTO dbo\.JobDecisionRequests/.test(String(call[1])))?.[2].find((param: { name: string }) => param.name === "DecisionMakers").value))).toMatchObject({ userIds: [4, 5] });
-    expect(outcome.redirects.map((entry) => senderText(entry))).toEqual(["Cam is away until 13/10/2026. This goes to Kirstin instead."]);
+    expect(outcome.redirects.map((entry) => senderText(entry))).toEqual(["Cam is on leave until Tue 13 Oct. This goes to Kirstin instead."]);
+    expect(db.executeQuery.mock.calls.some((call) => /INSERT INTO dbo\.CoverActions/.test(String(call[1])))).toBe(true);
     const history = db.executeQuery.mock.calls.find((call) => /INSERT INTO dbo\.JobEvents/.test(String(call[1])));
-    expect(history?.[2].find((param: { name: string }) => param.name === "Text").value).toBe("The decision request goes to Kirstin instead of Cam. Covering for Cam, away until 13/10.");
+    expect(history?.[2].find((param: { name: string }) => param.name === "Text").value).toBe("The decision request goes to Kirstin instead of Cam. Covering for Cam, away until Tue 13 Oct.");
   });
 
   it("asks nobody extra and says nothing when everybody asked is in", async () => {

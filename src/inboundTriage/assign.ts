@@ -13,6 +13,7 @@ import { insertOutcome, insertSet, readLatestSet, type StoredSet } from "./event
 import { loadAssignedJobs, loadJob, loadOnLeave, STAFF_ROLES } from "./load";
 import { lanesFor } from "./routingView";
 import { todayInDarwin } from "../darwinDate";
+import { recordSendCover } from "../absenceCover/recordSendCover";
 import { coverForSend, senderNotices } from "../absenceCover/sendCover";
 import { withTransaction } from "./tx";
 import type { FeatureVector, Lane, OutcomeKind, TriageContext } from "./types";
@@ -37,7 +38,7 @@ export type AssignResult =
   | { ok: true; value: { assigneeName: string; assigneeUserId: number; coverNotices: string[]; emailId: number; outcome: OutcomeKind | "unchanged"; previousUserId: number | null } }
   | { error: string; ok: false; status: 400 | 403 | 404 | 409 };
 
-const EMAIL_SQL = `SELECT EmailID, AssignedToUserId, Mailbox, IsTest, Status, MatchedJobID FROM dbo.Emails WHERE EmailID = @Id`;
+const EMAIL_SQL = `SELECT EmailID, Subject, AssignedToUserId, Mailbox, IsTest, Status, MatchedJobID FROM dbo.Emails WHERE EmailID = @Id`;
 const USER_SQL = `SELECT UserID, DisplayName, Role FROM dbo.AppUsers WHERE UserID = @Id AND IsActive = 1`;
 const ASSIGN_SQL = `UPDATE dbo.Emails
      SET AssignedToUserId = @UserId, AssignedAt = SYSUTCDATETIME(), AssignedBy = @AssignedBy, AssignmentReason = @Reason
@@ -122,6 +123,7 @@ export async function assignEmail(connection: Connection, input: AssignInput, ac
     const setId = latest
       ? latest.setId
       : await insertSet(connection, { actorName: actor.name, candidateCount: 0, category: null, context: set.context as TriageContext, decision: "manual", featureSchemaVersion: FEATURE_SCHEMA_VERSION, intent: "other", isTest: set.isTest, lane: "both", rankerVersion: "manual@1", urgency: null, workSource: "rules" }, []);
+    await recordSendCover(connection, plan.redirects, { id: input.emailId, label: `Incoming email: ${String(email.Subject ?? "").trim() || "(no subject)"}`, type: "email" }, { name: actor.name, userId: actor.ledger.kind === "user" ? actor.ledger.userId : null });
     await insertOutcome(connection, { actorName: actor.name, actorOid: actor.oid, chosenFeatures, chosenRank: item?.rank ?? null, chosenUserId: assignee.userId, emailId: input.emailId, outcome, previousUserId: previous, setId });
     await record(connection, {
       action: previous === null ? "email.assign" : "email.reassign",

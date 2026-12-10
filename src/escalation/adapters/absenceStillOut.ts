@@ -4,6 +4,7 @@
 // makes it once only. It decides nothing and stays in For you until the manager resolves it.
 
 import { TYPES } from "tedious";
+import { displayDay } from "../../absenceCover/absence";
 import { executeQuery } from "../../db";
 import { normaliseRole, ROLES } from "../roles";
 import type { EscalationAdapter } from "./registry";
@@ -38,11 +39,10 @@ export const absenceStillOutAdapter: EscalationAdapter = {
     );
     const row = rows[0];
     if (!row) return null;
-    const [year, month, day] = String(row.LeaveEndDate).split("-");
     return {
       buildingId: null,
       context: { leaveEndDate: String(row.LeaveEndDate), userId: Number(row.UserId) },
-      summary: `Cover is still in place for ${row.DisplayName}: their leave ended on ${day}/${month}/${year} and they have not signed in since`.slice(0, 400),
+      summary: `${String(row.DisplayName).trim().split(/\s+/)[0]} is not back yet: their leave ended ${displayDay(String(row.LeaveEndDate))} and they have not signed in since. Their cover is still receiving their work. Check they are back, or extend their leave.`.slice(0, 400),
     };
   },
 

@@ -17,7 +17,7 @@ import { executeQuery } from "../db";
 import type { Capability } from "../action-roles";
 import type { DirectoryUser } from "../escalation/types";
 import { Sentry } from "../sentry";
-import { displayDate } from "./absence";
+import { displayDate, displayDay } from "./absence";
 import { loadAbsences, type Absences } from "./view";
 import { resolveCover } from "./resolveCover";
 import type { AbsentPerson, CoverContext, CoverItem, CoverSource, ItemType } from "./types";
@@ -44,6 +44,8 @@ export interface SendNeed {
 
 /** One redirect, as written into the item's history and onto the sender's screen. */
 export interface CoverRedirect {
+  /** The absence this redirect came from, for the ledger row written at send time (not kept on the item's context). */
+  absence?: { kind: AbsentPerson["kind"]; ref: string; returnDate: string | null };
   /** The cover's side, as a sentence for the history: "Covering for Fay, away until 30/10." */
   coverLine: string;
   fromName: string;
@@ -71,18 +73,18 @@ export interface SendCoverPlan {
 
 const firstName = (name: string): string => name.trim().split(/\s+/)[0] || name;
 
-/** "Fay is away until 30/10/2026. This goes to Max instead." The words the sender reads. */
-export function senderText(redirect: CoverRedirect): string {
-  const until = displayDate(redirect.until);
-  const state = redirect.notBackYet ? `has not signed in since their leave ended on ${until}, so is counted as still away` : `is away until ${until}`;
-  if (redirect.toName === null) return `${redirect.fromName} ${state}, and nobody is free to cover, so it stays with ${firstName(redirect.fromName)} and a manager will see it.`;
-  return `${redirect.fromName} ${state}. This goes to ${redirect.toName} instead.`;
+/** "Fay is on leave until Mon 14 Dec. This goes to Max instead." The words the sender reads: first names, no sign-in facts. */
+export function senderText(redirect: CoverRedirect, what?: string): string {
+  const from = firstName(redirect.fromName);
+  const state = redirect.notBackYet ? `${from} is not back from leave yet` : `${from} is on leave until ${displayDay(redirect.until)}`;
+  if (redirect.toName === null) return `${state}, and nobody is free to cover, so it stays with ${from} and a manager will see it.`;
+  return `${state}. ${what ?? "This"} ${what ? "went" : "goes"} to ${redirect.source === "same_level" ? redirect.toName : firstName(redirect.toName)} instead.`;
 }
 
 /** The cover's line on the item: why it is with them. Never the kind of leave and never a sign-in date. */
 export function coverLine(fromName: string, until: string, notBackYet: boolean): string {
   const first = firstName(fromName);
-  return notBackYet ? `Covering for ${first}, who is not back yet.` : `Covering for ${first}, away until ${displayDate(until).slice(0, 5)}.`;
+  return notBackYet ? `Covering for ${first}.` : `Covering for ${first}, away until ${displayDay(until)}.`;
 }
 
 export function toAwayMap(absences: Pick<Absences, "absent" | "stillOut">): Map<number, AwayNow> {
@@ -148,7 +150,8 @@ export function redirectOne(cover: SendCover, userId: number, need: SendNeed): C
   const info = cover.away.get(userId);
   if (!info) return null;
   const resolution = resolveCover(itemFor(userId, need), info.person, cover.context);
-  const base = { coverLine: coverLine(info.person.name, info.endDate, info.notBackYet), fromName: info.person.name, fromUserId: userId, notBackYet: info.notBackYet, until: info.endDate };
+  const absence = { kind: info.person.kind, ref: info.person.ref, returnDate: info.person.returnDate };
+  const base = { absence, coverLine: coverLine(info.person.name, info.endDate, info.notBackYet), fromName: info.person.name, fromUserId: userId, notBackYet: info.notBackYet, until: info.endDate };
   return resolution.found
     ? { ...base, source: resolution.source, toName: resolution.name, toUserId: resolution.userId }
     : { ...base, source: null, toName: null, toUserId: null };
@@ -183,7 +186,7 @@ export async function coverForSend(connection: Connection, userIds: readonly num
 }
 
 /** The sender's sentences, one per redirect. */
-export const senderNotices = (redirects: readonly CoverRedirect[]): string[] => redirects.map(senderText);
+export const senderNotices = (redirects: readonly CoverRedirect[]): string[] => redirects.map((redirect) => senderText(redirect));
 
 /** The sender's sentences from a row's stored redirects (context.coverRedirects). */
 export function noticesFromContext(context: Record<string, unknown> | null | undefined): string[] {

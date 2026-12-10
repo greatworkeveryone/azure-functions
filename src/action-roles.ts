@@ -681,7 +681,7 @@ export const ACTION_ROLES = {
   },
   viewLeave: {
     gate: [A.USER],
-    routes: ["getLeaveRequests", "createLeaveRequest", "decideLeaveRequest", "getCoverDelegates", "saveCoverDelegate", "archiveCoverDelegate", "getMyHandback", "takeBackCoverItem"],
+    routes: ["getLeaveRequests", "createLeaveRequest", "decideLeaveRequest", "getCoverDelegates", "saveCoverDelegate", "archiveCoverDelegate", "getMyHandback", "takeBackCoverItem", "dismissMyHandback"],
     why: "Own leave and server-filtered review queue; per-record authority is enforced. Also who covers for you while you are away (AW1): you, your manager or your team's manager nominate, and you take back what moved while you were away.",
   },
   viewAbsenceCover: {

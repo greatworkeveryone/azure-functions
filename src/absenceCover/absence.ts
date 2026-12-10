@@ -35,7 +35,7 @@ import type { AbsentPerson } from "./types";
 export function neutralReason(person: { name: string; returnDate: string | null }): string {
   const first = person.name.trim().split(/\s+/)[0] || "them";
   if (person.returnDate === null) return `Covering while ${first} is unavailable`;
-  return `Covering while ${first} is away until ${displayDate(person.returnDate).slice(0, 5)}`;
+  return `Covering while ${first} is away until ${displayDay(person.returnDate)}`;
 }
 
 export interface LeaveFact {
@@ -60,6 +60,16 @@ export interface StaffFact {
 export function displayDate(iso: string): string {
   const [year, month, day] = iso.split("-");
   return `${day}/${month}/${year}`;
+}
+
+const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "Mon 14 Dec": the one way a day is written in words other people read (matches the screens' formatDay). */
+export function displayDay(iso: string): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return `${DAY_NAMES[weekday]} ${day} ${MONTH_NAMES[month - 1]}`;
 }
 
 /** The first business day after `endDate`. */

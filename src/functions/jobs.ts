@@ -1,4 +1,5 @@
-import { coverForSend, senderNotices, type CoverRedirect } from "../absenceCover/sendCover";
+import { recordSendCover } from "../absenceCover/recordSendCover";
+import { coverForSend, senderText, type CoverRedirect } from "../absenceCover/sendCover";
 import { initialAdminDeadline } from "../initialAdminDeadline";
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { Connection, TYPES } from "tedious";
@@ -1121,6 +1122,8 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
     }
 
     if (assignRedirect?.toName) {
+      // The job's cover is on the ledger from this moment: the person on leave sees it and can take it back (never blocks the save).
+      await recordSendCover(connection, [assignRedirect], { id: newJobId, label: String(fields.Title ?? "").trim() ? `Job #${newJobId}: ${String(fields.Title).trim()}` : `Job #${newJobId}`, type: "job" }, { name: identity.name, userId: null });
       await executeQuery(
         connection,
         `INSERT INTO JobEvents (JobID, CreatedBy, [Text], EventType) VALUES (@JobID, @CreatedBy, @Text, N'comment')`,
@@ -1163,7 +1166,7 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
       jsonBody: {
         job: { ...(await withJobSteps(connection, await withDirectorNeeded(connection, stored)))[0], Events: events },
         ...(defects && defects.warnings.length > 0 ? { defectsWarnings: defects.warnings } : {}),
-        ...(assignRedirect ? { coverNotices: senderNotices([assignRedirect]) } : {}),
+        ...(assignRedirect ? { coverNotices: [senderText(assignRedirect, String(stored[0]?.Title ?? "").trim() ? `The job "${String(stored[0].Title).trim()}"` : `Job #${newJobId}`)] } : {}),
       },
     };
   } catch (error: any) {

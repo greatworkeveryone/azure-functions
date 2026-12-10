@@ -57,6 +57,7 @@ import {
 } from "./decisionsStore";
 import { followUpSchedule } from "./followUp";
 import { person as ownerOf, resolveNextStepOwner, type ResolvedOwner } from "./owner";
+import { recordSendCover } from "../absenceCover/recordSendCover";
 import { coverForSend, type CoverRedirect } from "../absenceCover/sendCover";
 import { RequestError } from "./request";
 import { validateDeferUntil, type ParsedResponse } from "./respond";
@@ -279,6 +280,7 @@ export async function respondDecision(connection: Connection, context: RespondCo
         assignedToUserId = owner.userId;
       }
     }
+    await recordSendCover(connection, redirects, { dueAt: schedule ? schedule.respondBy : null, id: job.jobId, label: `Next step on ${jobLabel({ buildingName: job.buildingName, jobId: job.jobId, title: job.title })}`, type: "job" }, { name: actor.name, userId: actor.userId });
     for (const redirect of redirects.filter((entry) => entry.toName !== null)) {
       await insertJobEvent(connection, { createdBy: actor.name, eventType: "comment", jobId: job.jobId, text: `The next step goes to ${redirect.toName} instead of ${redirect.fromName}. ${redirect.coverLine}` });
     }

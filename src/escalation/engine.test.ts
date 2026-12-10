@@ -6,6 +6,7 @@
 // ledger row, no decision" and the order of writes, not just the calls made.
 import type { Connection } from "tedious";
 import { record, type LedgerActor } from "../ledger";
+import { recordSendCover } from "../absenceCover/recordSendCover";
 import { loadSendCover, noticesFromContext, toAwayMap, type SendCover } from "../absenceCover/sendCover";
 import { absent as absentPerson } from "../__tests__/fixtures/absenceCover";
 import type { CoverDelegate } from "../absenceCover/types";
@@ -42,6 +43,7 @@ jest.mock("../db", () => ({
 }));
 jest.mock("../ledger");
 jest.mock("../absenceCover/sendCover", () => ({ ...jest.requireActual("../absenceCover/sendCover"), loadSendCover: jest.fn() }));
+jest.mock("../absenceCover/recordSendCover");
 jest.mock("./notifier");
 jest.mock("./policies");
 
@@ -1904,8 +1906,8 @@ describe("cover at the moment of sending", () => {
     expect(escalation.targetUserId).toBe(BEA.userId);
     expect(escalation.context).toMatchObject({ userTargets: [BEA.userId] });
     const [redirect] = (escalation.context as { coverRedirects: Record<string, unknown>[] }).coverRedirects;
-    expect(redirect).toMatchObject({ fromName: "Adam", fromUserId: 1, toName: "Bea", toUserId: 2, until: "2026-10-13", coverLine: "Covering for Adam, away until 13/10." });
-    expect(noticesFromContext(escalation.context)).toEqual(["Adam is away until 13/10/2026. This goes to Bea instead."]);
+    expect(redirect).toMatchObject({ fromName: "Adam", fromUserId: 1, toName: "Bea", toUserId: 2, until: "2026-10-13", coverLine: "Covering for Adam, away until Tue 13 Oct." });
+    expect(noticesFromContext(escalation.context)).toEqual(["Adam is on leave until Tue 13 Oct. This goes to Bea instead."]);
     expect(ledgerCalls().find((entry) => entry.action === "escalation.raise")?.computed).toMatchObject({ coverRedirects: [{ fromName: "Adam", toName: "Bea" }] });
     expect(jest.mocked(notifyTargets)).toHaveBeenCalledTimes(1);
   });
@@ -1920,7 +1922,7 @@ describe("cover at the moment of sending", () => {
     withAway(away([ADAM], { notBackYet: true }));
     const { escalation } = await decision();
     expect(escalation.targetUserId).toBe(BEA.userId);
-    expect(noticesFromContext(escalation.context)[0]).toContain("has not signed in since their leave ended on 09/10/2026, so is counted as still away");
+    expect(noticesFromContext(escalation.context)[0]).toContain("Adam is not back from leave yet");
     expect(JSON.stringify(escalation.context)).not.toContain("2026-10-05");
   });
 
@@ -1936,7 +1938,7 @@ describe("cover at the moment of sending", () => {
     withAway(away([ADAM, BEA, DEE]));
     const { escalation } = await decision();
     expect(escalation.targetUserId).toBe(ADAM.userId);
-    expect(noticesFromContext(escalation.context)[0]).toBe("Adam is away until 13/10/2026, and nobody is free to cover, so it stays with Adam and a manager will see it.");
+    expect(noticesFromContext(escalation.context)[0]).toBe("Adam is on leave until Tue 13 Oct, and nobody is free to cover, so it stays with Adam and a manager will see it.");
   });
 
   it("never makes the person who is asking their own cover (a leave request is never approved by its requester)", async () => {
