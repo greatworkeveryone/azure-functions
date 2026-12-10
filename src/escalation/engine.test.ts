@@ -1906,8 +1906,8 @@ describe("cover at the moment of sending", () => {
     expect(escalation.targetUserId).toBe(BEA.userId);
     expect(escalation.context).toMatchObject({ userTargets: [BEA.userId] });
     const [redirect] = (escalation.context as { coverRedirects: Record<string, unknown>[] }).coverRedirects;
-    expect(redirect).toMatchObject({ fromName: "Adam", fromUserId: 1, toName: "Bea", toUserId: 2, until: "2026-10-13", coverLine: "Covering for Adam, away until Tue 13 Oct." });
-    expect(noticesFromContext(escalation.context)).toEqual(["Adam is on leave until Tue 13 Oct. This goes to Bea instead."]);
+    expect(redirect).toMatchObject({ fromName: "Adam", fromUserId: 1, toName: "Bea", toUserId: 2, until: "2026-10-13", coverLine: "Covering for Adam, away until Tuesday 13 October." });
+    expect(noticesFromContext(escalation.context)).toEqual(["Adam is on leave until Tuesday 13 October. This goes to Bea instead."]);
     expect(ledgerCalls().find((entry) => entry.action === "escalation.raise")?.computed).toMatchObject({ coverRedirects: [{ fromName: "Adam", toName: "Bea" }] });
     expect(jest.mocked(notifyTargets)).toHaveBeenCalledTimes(1);
   });
@@ -1938,7 +1938,7 @@ describe("cover at the moment of sending", () => {
     withAway(away([ADAM, BEA, DEE]));
     const { escalation } = await decision();
     expect(escalation.targetUserId).toBe(ADAM.userId);
-    expect(noticesFromContext(escalation.context)[0]).toBe("Adam is on leave until Tue 13 Oct, and nobody is free to cover, so it stays with Adam and a manager will see it.");
+    expect(noticesFromContext(escalation.context)[0]).toBe("Adam is on leave until Tuesday 13 October, and nobody is free to cover, so it stays with Adam and a manager will see it.");
   });
 
   it("never makes the person who is asking their own cover (a leave request is never approved by its requester)", async () => {

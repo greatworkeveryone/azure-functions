@@ -199,7 +199,7 @@ it("lists people by name", () => {
 
 describe("neutralReason: the only words other people read", () => {
   it("is the first name and the date they are back, for leave", () => {
-    expect(neutralReason({ name: "Fay Facilities", returnDate: "2026-11-02" })).toBe("Covering while Fay is away until Mon 2 Nov");
+    expect(neutralReason({ name: "Fay Facilities", returnDate: "2026-11-02" })).toBe("Covering while Fay is away until Monday 2 November");
   });
 
   it("is unavailable, with no date, when nobody knows when they are back", () => {

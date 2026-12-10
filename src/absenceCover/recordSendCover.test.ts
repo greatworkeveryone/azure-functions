@@ -10,7 +10,7 @@ const conn = {} as never;
 
 const redirect = (over: Partial<CoverRedirect> = {}): CoverRedirect => ({
   absence: { kind: "planned", ref: "leave:11", returnDate: "2026-12-14" },
-  coverLine: "Covering for Johanne, away until Fri 11 Dec.",
+  coverLine: "Covering for Johanne, away until Friday 11 December.",
   fromName: "Johanne Smith",
   fromUserId: 1,
   notBackYet: false,

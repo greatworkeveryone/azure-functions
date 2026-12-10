@@ -24,12 +24,12 @@ describe("the owner's scenario: an approver who is away but back tomorrow", () =
     const plan = planSendCover(cover(), [1], { senderUserId: 3 });
     expect(plan.userIds).toEqual([2]);
     expect(plan.redirects).toHaveLength(1);
-    expect(senderText(plan.redirects[0])).toBe("Fay is on leave until Fri 30 Oct. This goes to Max instead.");
+    expect(senderText(plan.redirects[0])).toBe("Fay is on leave until Friday 30 October. This goes to Max instead.");
   });
 
   it("gives the cover their own line: who they cover for and until when, never the kind of leave", () => {
     const [redirect] = planSendCover(cover(), [1], { senderUserId: 3 }).redirects;
-    expect(redirect.coverLine).toBe("Covering for Fay, away until Fri 30 Oct.");
+    expect(redirect.coverLine).toBe("Covering for Fay, away until Friday 30 October.");
     expect(redirect.coverLine).not.toMatch(/sick|annual|personal|planned/i);
   });
 
@@ -79,7 +79,7 @@ describe("the chain, and nobody left", () => {
     const people = DIRECTORY.filter((person) => person.role !== "admin").map((person) => absent({ name: person.name, role: person.role, userId: person.userId }));
     const plan = planSendCover(cover({ people }), [1], { senderUserId: 3 });
     expect(plan.userIds).toEqual([1]);
-    expect(senderText(plan.redirects[0])).toBe("Fay is on leave until Fri 30 Oct, and nobody is free to cover, so it stays with Fay and a manager will see it.");
+    expect(senderText(plan.redirects[0])).toBe("Fay is on leave until Friday 30 October, and nobody is free to cover, so it stays with Fay and a manager will see it.");
   });
 
   it("names a cover once even when two away people share one", () => {
@@ -121,7 +121,7 @@ describe("reading and plain words", () => {
   });
 
   it("writes the cover's line with a first name and day and month", () => {
-    expect(coverLine("Fay Facilities", "2026-10-30", false)).toBe("Covering for Fay, away until Fri 30 Oct.");
+    expect(coverLine("Fay Facilities", "2026-10-30", false)).toBe("Covering for Fay, away until Friday 30 October.");
   });
 
   it("rebuilds the sender's sentences from what a row stored", () => {

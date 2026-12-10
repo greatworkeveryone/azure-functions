@@ -62,10 +62,10 @@ export function displayDate(iso: string): string {
   return `${day}/${month}/${year}`;
 }
 
-const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/** "Mon 14 Dec": the one way a day is written in words other people read (matches the screens' formatDay). */
+/** "Monday 14 December": the one way a day is written in words other people read (the same as the screens' formatDay). */
 export function displayDay(iso: string): string {
   const [year, month, day] = iso.split("-").map(Number);
   const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();

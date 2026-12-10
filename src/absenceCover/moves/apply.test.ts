@@ -111,7 +111,7 @@ describe("applyCoverAction: what other people can read", () => {
   it("gives the item's own history a neutral reason: first name and the date back, never the kind of absence, and keeps the detail for the ledger", async () => {
     await applyCoverAction(conn, input({ reasonText: "It falls due before they are back. Away on leave that was not planned, until 30/10/2026." }));
     const args = domain.MOVERS.job_assignee.mock.calls[0][1];
-    expect(args.reason).toBe("Covering while Fay is away until Mon 2 Nov");
+    expect(args.reason).toBe("Covering while Fay is away until Monday 2 November");
     expect(args.reason).not.toMatch(SENSITIVE);
     expect(store.insertCoverAction.mock.calls[0][1].reasonText).toContain("not planned");
   });
@@ -127,7 +127,7 @@ describe("applyCoverAction: what other people can read", () => {
     engine.escalateFurther.mockResolvedValue({ next: { targetRole: "director", targetUserId: null }, previous: {} });
     await applyCoverAction(conn, input({ action: "escalated", item: item({ id: "40", move: "escalation_retarget", type: "escalation" }), reasonText: "Away on leave that was not planned, until 30/10/2026." }));
     const note = engine.escalateFurther.mock.calls[0][1].note;
-    expect(note).toBe("Covering while Fay is away until Mon 2 Nov");
+    expect(note).toBe("Covering while Fay is away until Monday 2 November");
     expect(note).not.toMatch(SENSITIVE);
   });
 });

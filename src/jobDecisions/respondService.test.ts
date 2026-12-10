@@ -507,7 +507,7 @@ describe("the next step's owner", () => {
 // ── The other outcomes ───────────────────────────────────────────────────────
 
 describe("the next step handed to somebody who is away (notes/m2)", () => {
-  const redirect = { coverLine: "Covering for Fay, away until Fri 30 Oct.", fromName: "Fay", fromUserId: FAY.userId, notBackYet: false, source: "team_manager", toName: "Gus", toUserId: GUS.userId, until: "2026-10-30" };
+  const redirect = { coverLine: "Covering for Fay, away until Friday 30 October.", fromName: "Fay", fromUserId: FAY.userId, notBackYet: false, source: "team_manager", toName: "Gus", toUserId: GUS.userId, until: "2026-10-30" };
 
   it("hands the step and the job to their cover now, writes both names in the job's history, and tells the answerer", async () => {
     coverFor.mockResolvedValue({ redirects: [redirect], userIds: [GUS.userId] });
@@ -518,7 +518,7 @@ describe("the next step handed to somebody who is away (notes/m2)", () => {
     expect(dec.insertDecision.mock.calls[0][1]).toMatchObject({ nextStepOwnerUserId: GUS.userId });
     expect(raise.mock.calls[0][1]).toMatchObject({ ladderRaiser: { role: "accounts", userId: GUS.userId }, userTargets: [GUS.userId] });
     expect(dec.reassignJob).toHaveBeenCalledWith(conn, 12, { name: "Gus", userId: GUS.userId });
-    expect(dec.insertJobEvent.mock.calls.map((call) => call[1].text)).toContain("The next step goes to Gus instead of Fay. Covering for Fay, away until Fri 30 Oct.");
+    expect(dec.insertJobEvent.mock.calls.map((call) => call[1].text)).toContain("The next step goes to Gus instead of Fay. Covering for Fay, away until Friday 30 October.");
     expect(outcome.redirects).toEqual([redirect]);
   });
 
