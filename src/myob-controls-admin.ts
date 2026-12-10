@@ -14,7 +14,15 @@ import type { Connection } from "tedious";
 import { TYPES } from "tedious";
 import { executeQuery } from "./db";
 import { record, type LedgerActor } from "./ledger";
-import { loadPauseStatuses, PAUSE_OWED_RULE, PAUSE_REASON_PENDING, PAUSE_REASON_RULE, PAUSE_RULE } from "./myob-pause-status";
+import {
+  loadPauseStatuses,
+  PAUSE_OWED_RULE,
+  PAUSE_REASON_MISSED,
+  PAUSE_REASON_MISSED_RULE,
+  PAUSE_REASON_PENDING,
+  PAUSE_REASON_RULE,
+  PAUSE_RULE,
+} from "./myob-pause-status";
 import { BILLS_ENABLED } from "./myob/payloads";
 import {
   CONTROL_COLUMNS,
@@ -181,7 +189,7 @@ export async function setPaused(
   tx: Connection,
   actor: LedgerActor,
   input: { companyFileId: string | null; note: string | null; paused: boolean },
-): Promise<{ files: string[] }> {
+): Promise<{ alreadyPaused?: true; files: string[] }> {
   const common = [param("Paused", TYPES.Bit, input.paused), param("UpdatedBy", TYPES.NVarChar, actor.name.slice(0, 200))];
   const rows = input.companyFileId
     ? await executeQuery(
@@ -199,6 +207,8 @@ export async function setPaused(
         common,
       );
   const files = [...new Set(rows.map((r) => String(r.CompanyFileId).toLowerCase()))];
+  // Read before the resume rows below are written, so the pause rows still show which files owed a reason.
+  const owing = !input.paused && files.length > 0 ? (await loadPauseStatuses(tx)) : null;
   for (const file of files) {
     await record(tx, {
       action: "myob.control_change",
@@ -209,6 +219,26 @@ export async function setPaused(
       ruleApplied: input.paused ? (input.note ? PAUSE_RULE : PAUSE_OWED_RULE) : "resume",
       subject: { id: `${file}:*`, type: "myob_control" },
     });
+    if (owing?.get(file)?.reasonOwed) {
+      await record(tx, {
+        action: "myob.control_change",
+        actor,
+        after: { pausedAll: false },
+        before: { pausedAll: true },
+        reason: PAUSE_REASON_MISSED,
+        ruleApplied: PAUSE_REASON_MISSED_RULE,
+        subject: { id: `${file}:*`, type: "myob_control" },
+      });
+    }
+  }
+  if (input.paused && files.length === 0) {
+    const stillPaused = await executeQuery(
+      tx,
+      `SELECT CompanyFileId FROM dbo.MyobControls WHERE PausedAll = 1 AND (@CompanyFileId IS NULL OR CompanyFileId = @CompanyFileId)`,
+      [param("CompanyFileId", TYPES.NVarChar, input.companyFileId?.toLowerCase() ?? null)],
+    );
+    // Nothing changed because it was already paused (a second press, or a lost reply): the screen says so.
+    if (stillPaused.length > 0) return { alreadyPaused: true, files };
   }
   return { files };
 }

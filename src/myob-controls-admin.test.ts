@@ -216,6 +216,42 @@ describe("setPaused", () => {
   });
 });
 
+describe("setPaused already paused, and resuming while the reason is owed", () => {
+  it("says alreadyPaused when nothing changed because everything is paused", async () => {
+    world({ rows: [row({ PausedAll: true })] });
+    const base = executeQuery.getMockImplementation()!;
+    executeQuery.mockImplementation(async (c: unknown, sql: string, params?: never) =>
+      /SELECT CompanyFileId FROM dbo\.MyobControls WHERE PausedAll = 1/.test(sql) ? [{ CompanyFileId: CF }] : base(c, sql, params));
+    const result = await setPaused(tx, JOHANNE, { companyFileId: null, note: null, paused: true });
+    expect(result).toEqual({ alreadyPaused: true, files: [] });
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("does not say alreadyPaused when there are no controls at all", async () => {
+    world({ rows: [] });
+    expect(await setPaused(tx, JOHANNE, { companyFileId: null, note: null, paused: true })).toEqual({ files: [] });
+  });
+
+  it("ledgers a separate row when a resume leaves the reason never given, besides the resume row", async () => {
+    world({ rows: [row({ PausedAll: true })] });
+    const base = executeQuery.getMockImplementation()!;
+    executeQuery.mockImplementation(async (c: unknown, sql: string, params?: never) => {
+      if (/FROM dbo\.DecisionLedger/.test(sql)) return [{ ActorName: "Sam", OccurredAt: new Date("2026-12-10T01:00:00Z"), Reason: "Emergency pause.", RuleApplied: "pause_reason_owed", SubjectId: `${CF}:*` }];
+      return base(c, sql, params);
+    });
+    await setPaused(tx, JOHANNE, { companyFileId: null, note: "Checked it", paused: false });
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(record.mock.calls[0][1]).toMatchObject({ reason: "Checked it", ruleApplied: "resume" });
+    expect(record.mock.calls[1][1]).toMatchObject({ ruleApplied: "pause_reason_never_given", subject: { id: `${CF}:*`, type: "myob_control" } });
+  });
+
+  it("writes no extra row when the reason had been given", async () => {
+    world({ rows: [row({ PausedAll: true })] });
+    await setPaused(tx, JOHANNE, { companyFileId: null, note: "Checked it", paused: false });
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("setPaused with no note", () => {
   it("pauses and ledgers the pause as owing its reason", async () => {
     world({ rows: [row()] });

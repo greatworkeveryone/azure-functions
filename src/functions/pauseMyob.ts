@@ -48,7 +48,10 @@ export async function pauseMyob(request: HttpRequest, context: InvocationContext
       }
       const result = await setPaused(connection, actor, { companyFileId: input.companyFileId, note: input.note, paused: input.kind === "pause" });
       await commitTransaction(connection);
-      return { jsonBody: { files: result.files, paused: input.kind === "pause" }, status: 200 };
+      return {
+        jsonBody: { ...(result.alreadyPaused ? { alreadyPaused: true } : {}), files: result.files, paused: input.kind === "pause" },
+        status: 200,
+      };
     } catch (error) {
       await rollbackTransaction(connection).catch(() => undefined);
       throw error;

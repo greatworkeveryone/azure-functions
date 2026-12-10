@@ -9,6 +9,9 @@ import { executeQuery } from "./db";
 export const PAUSE_RULE = "pause";
 export const PAUSE_OWED_RULE = "pause_reason_owed";
 export const PAUSE_REASON_RULE = "pause_reason";
+/** Its own row, written when MYOB is resumed while the pause still owed its reason. Not read by loadPauseStatuses. */
+export const PAUSE_REASON_MISSED_RULE = "pause_reason_never_given";
+export const PAUSE_REASON_MISSED = "MYOB was resumed before anyone said why it was paused.";
 /** Stored as the reason of a pause pressed with no note, so the row stays valid. */
 export const PAUSE_REASON_PENDING = "Emergency pause. The reason was asked for straight afterwards.";
 
