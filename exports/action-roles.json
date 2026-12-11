@@ -351,6 +351,12 @@
   "manageFloorplanImprovements": [
     "director"
   ],
+  "manageJobDefaults": [
+    "admin",
+    "cfo",
+    "director",
+    "facilities_manager"
+  ],
   "manageLibrarySections": [
     "accounts_manager",
     "admin",

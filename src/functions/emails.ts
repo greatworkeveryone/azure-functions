@@ -48,6 +48,8 @@ import { showTestParam } from "../test-data";
 import { escapeLikePattern } from "../searchUtils";
 import { replyDecisionMessage, replyStatesDecision } from "../email/reply-decision";
 import { errorMessage } from "../errorMessage";
+import { todayInDarwin } from "../darwinDate";
+import { recordNoDefaultAssignee, resolveDefaultAssigneeCovered } from "../jobDefaultAssignee";
 import { isUniqueViolation } from "../sqlErrors";
 import { emailScreeningRefusal } from "../emailScreening/gate";
 
@@ -743,18 +745,22 @@ async function promoteEmailToJob(
       const subject = (emailRows[0].Subject as string | null) ?? "Email job";
       const title = subject.length > 200 ? subject.slice(0, 200) : subject;
 
+      const owner = await resolveDefaultAssigneeCovered(connection, { buildingId: null, kind: "facilities", today: todayInDarwin() });
       const inserted = await executeQuery(
         connection,
-        `INSERT INTO Jobs (Title, Status, CreatedBy, CreationMethod, SourceEmailID)
+        `INSERT INTO Jobs (Title, Status, CreatedBy, CreationMethod, SourceEmailID, AssignedTo, AssignedToUserID)
          OUTPUT INSERTED.JobID
-         VALUES (@Title, 'New', @CreatedBy, 'email', @EmailID)`,
+         VALUES (@Title, 'New', @CreatedBy, 'email', @EmailID, @AssignedTo, @AssignedToUserID)`,
         [
+          { name: "AssignedTo", type: TYPES.NVarChar, value: owner?.name ?? null },
+          { name: "AssignedToUserID", type: TYPES.Int, value: owner?.userId ?? null },
           { name: "Title", type: TYPES.NVarChar, value: title },
           { name: "CreatedBy", type: TYPES.NVarChar, value: CreatedBy ?? null },
           { name: "EmailID", type: TYPES.Int, value: EmailID },
         ],
       );
       jobId = inserted[0].JobID as number;
+      if (!owner) await recordNoDefaultAssignee(connection, jobId, "facilities", "Floorplan");
     }
 
     await executeQuery(

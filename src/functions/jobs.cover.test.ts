@@ -72,7 +72,7 @@ function given(previous: Record<string, unknown>, owner: Record<string, unknown>
   routeQueries(db.executeQuery, [
     { match: PREVIOUS, rows: [{ AssignedTo: "Sam", AssignedToUserID: 5, HasMoneyRecords: 0, IsContract: false, IsInternal: false, Kind: "facilities", Priority: "Normal", Status: "Work", ...previous }] },
     { match: UPDATE_JOB, rows: [{ JobID: 9 }] },
-    { match: /FROM dbo\.AppUsers WHERE UserID = @UserID AND IsActive = 1 AND EntraOid IS NOT NULL/, rows: [{ Hit: 1 }] },
+    { match: /FROM dbo\.AppUsers WHERE UserID = @UserID AND IsActive = 1 AND EntraOid IS NOT NULL/, rows: [{ DisplayName: "Fran", Role: "facilities" }] },
     { match: /SELECT AssignedToUserID FROM Jobs WHERE JobID = @JobID/, rows: [{ AssignedToUserID: previous.AssignedToUserID ?? 5 }] },
     { match: /FROM dbo\.AppUsers u\s+JOIN dbo\.Jobs j/, rows: [owner] },
   ]);

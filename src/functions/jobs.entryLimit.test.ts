@@ -45,7 +45,7 @@ const INSERT_JOB = /INSERT INTO Jobs/;
 const COUNT = /FROM dbo\.Jobs\s+WHERE CreatedById = @Oid/;
 const newJob = (over: Record<string, unknown> = {}) => ({ BuildingID: 3, Kind: "facilities", Status: "New", Title: "Leaking tap", ...over });
 const create = (over: Record<string, unknown> = {}) => upsertJob(post(newJob(over)), ctx);
-const withCount = (n: number) => routeQueries(db.executeQuery, [{ match: COUNT, rows: [{ HandEntered: n }] }, { match: INSERT_JOB, rows: [{ JobID: 9 }] }, { match: /AppUsers WHERE UserID/, rows: [{ Hit: 1 }] }]);
+const withCount = (n: number) => routeQueries(db.executeQuery, [{ match: COUNT, rows: [{ HandEntered: n }] }, { match: INSERT_JOB, rows: [{ JobID: 9 }] }, { match: /AppUsers WHERE UserID/, rows: [{ DisplayName: "Fran", Role: "facilities" }] }]);
 
 beforeEach(() => {
   jest.clearAllMocks();

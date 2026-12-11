@@ -20,6 +20,12 @@ jest.mock("../db", () => ({
   rollbackTransaction: jest.fn(),
 }));
 
+jest.mock("../jobDefaultAssignee", () => ({
+  ...jest.requireActual("../jobDefaultAssignee"),
+  resolveDefaultAssigneeCovered: jest.fn().mockResolvedValue(null),
+}));
+const defaults = require("../jobDefaultAssignee") as { resolveDefaultAssigneeCovered: jest.Mock };
+
 jest.mock("../blob-storage", () => ({
   deleteBlob: jest.fn(),
   generateReadSasUrl: jest.fn(() => "https://example.test/blob?sas"),
@@ -538,7 +544,7 @@ describe("raised job identity and bounds", () => {
   }
 
   it("sets the creator from the signed-in identity and, with no assignee chosen, assigns the creator's user", async () => {
-    wireUsers([{ UserID: 42 }]);
+    wireUsers([{ Role: "facilities", UserID: 42 }]);
     await withGroups([{ PointIds: ["pt-k1"] }]);
     const insert = jobInserts()[0];
     expect(param(insert, "CreatedById")).toBe("oid-tester");
@@ -546,8 +552,24 @@ describe("raised job identity and bounds", () => {
     expect(param(appUserLookups()[0], "Key")).toBe("oid-tester");
   });
 
+  it("with no assignee chosen, asks for the default for facilities jobs at the inspection's building and saves it (JA)", async () => {
+    defaults.resolveDefaultAssigneeCovered.mockResolvedValueOnce({ name: "Fran Officer", source: "allocation", userId: 12 });
+    await withGroups([{ PointIds: ["pt-k1"] }]);
+    expect(defaults.resolveDefaultAssigneeCovered).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: "facilities" }));
+    expect(param(jobInserts()[0], "AssignedToUserID")).toBe(12);
+    expect(param(jobInserts()[0], "AssignedTo")).toBe("Fran Officer");
+  });
+
+  it("writes the no-default history line when nobody resolves and the raiser cannot be found either (JA)", async () => {
+    wireUsers([]);
+    await withGroups([{ PointIds: ["pt-k1"] }]);
+    const events = callsMatching("INSERT INTO dbo.JobEvents").filter((call) => param(call, "EventType") === "no_default_assignee");
+    expect(events).toHaveLength(1);
+    expect(param(events[0], "Text")).toBe("No default assignee is set for facilities jobs");
+  });
+
   it("assigns the chosen person's user id by name", async () => {
-    wireUsers([{ UserID: 7 }]);
+    wireUsers([{ Role: "facilities", UserID: 7 }]);
     await raise({ Defaults: { ...DEFAULTS, AssigneeName: "Jo Facilities" }, Groups: [{ PointIds: ["pt-k1"] }] });
     expect(param(jobInserts()[0], "AssignedToUserID")).toBe(7);
     expect(param(appUserLookups()[0], "Key")).toBe("Jo Facilities");

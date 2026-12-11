@@ -283,8 +283,8 @@ export const ACTION_ROLES = {
   },
   editJobs: {
     gate: JOB_EDIT,
-    routes: ["upsertJob", "addJobEvent", "archiveJob", "unarchiveJob", "requestJobInfo", "getJobEntryCount"],
-    why: "Create and edit jobs, add their history and move them on (the transition guard has the last word).",
+    routes: ["upsertJob", "addJobEvent", "archiveJob", "unarchiveJob", "requestJobInfo", "getJobEntryCount", "getDefaultJobAssignee"],
+    why: "Create and edit jobs, add their history and move them on (the transition guard has the last word). getDefaultJobAssignee is the New job form asking who a job of this kind at this building goes to.",
   },
   editKeys: {
     gate: [A.ADMIN, A.DIRECTOR, A.FACILITIES, A.FACILITIES_APPROVAL],
@@ -677,6 +677,12 @@ export const ACTION_ROLES = {
     match: "exact",
     routes: ["setFeatureStates", "upsertFeatureFlag"],
     why: "Change who sees a feature (Admin > Features): admin only (Connor, 2 Nov 2026). Directors keep viewing the matrix (viewAdmin).",
+  },
+  manageJobDefaults: {
+    gate: [A.ADMIN, A.DIRECTOR, A.FACILITIES_APPROVAL, A.CFO],
+    match: "exact",
+    routes: ["getJobDefaults", "setJobDefault"],
+    why: "Admin > Job defaults: who a new job goes to when nobody is named, per kind (facilities, maintenance, Admin / Accounts). Ledgered; a stale save is a 409. Admin, directors, facilities managers and the CFO.",
   },
   manageEscalationPolicies: {
     gate: [A.ADMIN],

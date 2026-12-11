@@ -10,7 +10,8 @@ import { moneyLinksOfJob } from "../money-record-files";
 import { checkRateLimit } from "../rateLimit";
 import { tooManyRequests } from "../rateLimitResponse";
 import { JOB_ENTRY_LIMIT_CODE, RAISE_DAILY_CAP, RAISE_LIMIT_MESSAGE } from "../jobEntryLimits";
-import { insertRaisedEvent, NEEDS_INFO_SQL, RAISER_STAGE_LABEL, raiserNotes, raiserStage, raiserTimeline, resolveFacilitiesOwner } from "../raisedJobs";
+import { recordNoDefaultAssignee, resolveDefaultAssigneeCovered } from "../jobDefaultAssignee";
+import { insertRaisedEvent, NEEDS_INFO_SQL, RAISER_STAGE_LABEL, raiserNotes, raiserStage, raiserTimeline } from "../raisedJobs";
 import { showTestParam } from "../test-data";
 
 const RAISE_RATE_LIMIT = { limit: 20, windowMs: 60 * 60_000 };
@@ -60,7 +61,7 @@ export async function raiseJob(request: HttpRequest, context: InvocationContext)
     const building = await executeQuery(connection, "SELECT BuildingID FROM dbo.Buildings WHERE BuildingID = @Id", [{ name: "Id", type: TYPES.Int, value: buildingId }]);
     if (building.length === 0) return { status: 404, jsonBody: { error: "That building is not in Floorplan." } };
 
-    const owner = await resolveFacilitiesOwner(connection, buildingId, todayInDarwin());
+    const owner = await resolveDefaultAssigneeCovered(connection, { buildingId, kind: "facilities", today: todayInDarwin() });
     await beginTransaction(connection);
     let jobId: number;
     try {
@@ -80,6 +81,7 @@ export async function raiseJob(request: HttpRequest, context: InvocationContext)
         ],
       );
       jobId = inserted[0].JobID as number;
+      if (!owner) await recordNoDefaultAssignee(connection, jobId, "facilities", identity.name);
       await insertRaisedEvent(connection, { assigneeName: owner?.name ?? null, jobId, raisedBy: identity.name });
       await commitTransaction(connection);
     } catch (error) {
