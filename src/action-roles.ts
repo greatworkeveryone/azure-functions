@@ -678,6 +678,12 @@ export const ACTION_ROLES = {
     routes: ["setFeatureStates", "upsertFeatureFlag"],
     why: "Change who sees a feature (Admin > Features): admin only (Connor, 2 Nov 2026). Directors keep viewing the matrix (viewAdmin).",
   },
+  manageJobDefaults: {
+    gate: [A.ADMIN, A.DIRECTOR, A.FACILITIES_APPROVAL, A.CFO],
+    match: "exact",
+    routes: ["getJobDefaults", "setJobDefault"],
+    why: "Admin > Job defaults: who a new job goes to when nobody is named, per kind (facilities, maintenance, Admin / Accounts). Ledgered; a stale save is a 409. Admin, directors, facilities managers and the CFO.",
+  },
   manageEscalationPolicies: {
     gate: [A.ADMIN],
     match: "exact",

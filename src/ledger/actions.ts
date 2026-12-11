@@ -317,6 +317,8 @@ export const LEDGER_ACTIONS = {
   "escalation.resolve": { exception: false, reasonRequired: false, subjects: ["escalation"] },
   "escalation.supersede": { exception: false, reasonRequired: false, subjects: ["escalation"] },
   "escalation.withdraw": { exception: true, reasonRequired: true, subjects: ["escalation"] },
+  // JA: who a new job of each kind goes to when nobody is named (Admin > Job defaults).
+  "job_defaults.set": { exception: false, reasonRequired: false, subjects: ["job_defaults"] },
   // UX4: an admin setting a feature, or a section's features, on, off or preview for every role at once (Admin > Features).
   "feature_flag.set_all": { exception: false, reasonRequired: false, subjects: ["feature_flag"] },
 

@@ -9,6 +9,8 @@
 import { TYPES, type Connection } from "tedious";
 import { executeQuery, type SqlRow } from "./db";
 import { Sentry } from "./sentry";
+import { todayInDarwin } from "./darwinDate";
+import { recordNoDefaultAssignee, resolveDefaultAssigneeCovered } from "./jobDefaultAssignee";
 import { serviceJobTitle, nextDueAfter, type IntervalUnit } from "./facilitiesRules";
 import { scheduleTarget, type ScheduleApi } from "./serviceSchedules";
 
@@ -93,14 +95,17 @@ export async function createScheduledJob(connection: Connection, schedule: Sched
   ]
     .filter(Boolean)
     .join(" ");
+  const owner = await resolveDefaultAssigneeCovered(connection, { buildingId: schedule.buildingId, kind: "maintenance", today: todayInDarwin() });
   const inserted = await executeQuery(
     connection,
     `INSERT INTO Jobs (BuildingID, Title, Description, Status, AwaitingRole, Kind, Category, IsContract,
-                       ExpectedProgressUpdate, CreationMethod, CreatedBy, LevelName, StatusSince)
+                       ExpectedProgressUpdate, CreationMethod, CreatedBy, LevelName, StatusSince, AssignedTo, AssignedToUserID)
      OUTPUT INSERTED.JobID
      VALUES (@BuildingID, @Title, @Description, 'New', 'facilities', 'maintenance', @Category, @IsContract,
-             @ExpectedProgressUpdate, @CreationMethod, @CreatedBy, @LevelName, SYSUTCDATETIME())`,
+             @ExpectedProgressUpdate, @CreationMethod, @CreatedBy, @LevelName, SYSUTCDATETIME(), @AssignedTo, @AssignedToUserID)`,
     [
+      { name: "AssignedTo", type: TYPES.NVarChar, value: owner?.name ?? null },
+      { name: "AssignedToUserID", type: TYPES.Int, value: owner?.userId ?? null },
       { name: "BuildingID", type: TYPES.Int, value: schedule.buildingId },
       { name: "Title", type: TYPES.NVarChar, value: serviceJobTitle(schedule.name, target, due).slice(0, 255) },
       { name: "Description", type: TYPES.NVarChar, value: description },
@@ -114,6 +119,7 @@ export async function createScheduledJob(connection: Connection, schedule: Sched
   );
   const jobId = Number(inserted[0]?.JobID);
   if (!Number.isInteger(jobId) || jobId <= 0) throw new Error(`No job id came back for schedule ${schedule.serviceScheduleId}`);
+  if (!owner) await recordNoDefaultAssignee(connection, jobId, "maintenance", actorName);
 
   await executeQuery(
     connection,

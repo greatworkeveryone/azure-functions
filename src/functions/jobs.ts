@@ -68,7 +68,8 @@ import { showTestParam, testFlagForCreate } from "../test-data";
 import { errorMessage } from "../errorMessage";
 import { handEnteredJobsLastDay } from "../jobEntryCount";
 import { JOB_ENTRY_DAILY_LIMIT, JOB_ENTRY_LIMIT_CODE, JOB_ENTRY_LIMIT_MESSAGE } from "../jobEntryLimits";
-import { insertRaisedEvent, isFacilitiesSide, resolveFacilitiesOwner } from "../raisedJobs";
+import { insertRaisedEvent, isFacilitiesSide } from "../raisedJobs";
+import { recordAssignedOutside, recordNoDefaultAssignee, resolveDefaultAssignee } from "../jobDefaultAssignee";
 import { JOB_STALE_CODE, JOB_STALE_MESSAGE, jobVersionVerdict } from "../jobVersion";
 
 // Who may edit, read and archive jobs is in the who-can-do-what table
@@ -732,18 +733,23 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
         : null;
     if (defects?.response) return defects.response;
 
-    // U3: a job made by someone outside facilities (accounts, a director, the CFO) goes to the facilities
-    // person for the building and waits for them to acknowledge it, as the short form's jobs do. Facilities
-    // and admin are untouched: nothing here runs for them. An Admin / Accounts job is its author's own.
+    // U3: a job made by someone outside facilities (accounts, a director, the CFO) waits for facilities to
+    // acknowledge it, as the short form's jobs do. Facilities and admin are untouched by that. An Admin / Accounts
+    // job is its author's own.
+    // JA: whoever makes it, a new job is never saved with nobody on it: when no one is named the default for its
+    // kind and building is used (resolveDefaultAssignee), and when nobody resolves a history line says so.
     let raisedByOutsider = false;
+    let noDefaultAssignee = false;
     if (JobID === undefined && fields.Kind !== ADMIN_KIND && !isFacilitiesSide(await rolesForRequest(request))) {
       raisedByOutsider = true;
-      if (fields.AssignedToUserID == null) {
-        const owner = await resolveFacilitiesOwner(connection, fields.BuildingID as number, todayInDarwin());
-        if (owner) {
-          fields.AssignedTo = owner.name;
-          fields.AssignedToUserID = owner.userId;
-        }
+    }
+    if (JobID === undefined && fields.AssignedToUserID == null && !(typeof fields.AssignedTo === "string" && fields.AssignedTo.trim() !== "")) {
+      const owner = await resolveDefaultAssignee(connection, { buildingId: fields.BuildingID as number | undefined, kind: fields.Kind, today: todayInDarwin() });
+      if (owner) {
+        fields.AssignedTo = owner.name;
+        fields.AssignedToUserID = owner.userId;
+      } else {
+        noDefaultAssignee = true;
       }
     }
 
@@ -833,6 +839,9 @@ export async function upsertJob(request: HttpRequest, context: InvocationContext
           insertParams,
         );
         newJobId = inserted[0].JobID as number;
+
+        if (noDefaultAssignee) await recordNoDefaultAssignee(connection, newJobId, fields.Kind, identity.name);
+        else if (fields.AssignedToUserID != null) await recordAssignedOutside(connection, newJobId, fields.Kind, Number(fields.AssignedToUserID), identity.name);
 
         if (raisedByOutsider) {
           await insertRaisedEvent(connection, { assigneeName: (fields.AssignedTo as string | null | undefined) ?? null, jobId: newJobId, raisedBy: identity.name });
