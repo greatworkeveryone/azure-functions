@@ -72,3 +72,12 @@ describe("getDefaultJobAssignee", () => {
     expect((await getDefaultJobAssignee(get({ kind: "x" }), ctx)).status).toBe(400);
   });
 });
+
+it("refuses a named person who cannot see jobs, and writes nothing (JA review)", async () => {
+  const { assigneeRefusal } = require("../assigneeCheck") as { assigneeRefusal: jest.Mock };
+  assigneeRefusal.mockResolvedValueOnce({ code: "assignee_cannot_view_jobs", error: "Pat Plain can't see jobs in Floorplan, so they can't be assigned one." });
+  const res = await setJobDefault(req(body), ctx);
+  expect(res.status).toBe(422);
+  expect(res.jsonBody.error).toMatch(/can't see jobs/);
+  expect(ledger.record).not.toHaveBeenCalled();
+});

@@ -73,10 +73,21 @@ describe("raiseJob", () => {
     expect(Object.keys(insert).sort()).toEqual(["AssignedTo", "AssignedToUserID", "BuildingID", "CreatedBy", "CreatedById", "Description", "Title"]);
   });
 
+  it("saves whatever resolveDefaultAssignee gives for facilities jobs (JA)", async () => {
+    const defaults = require("../jobDefaultAssignee") as { resolveDefaultAssigneeCovered: (...a: unknown[]) => Promise<unknown> };
+    const spy = jest.spyOn(defaults, "resolveDefaultAssigneeCovered").mockResolvedValue({ name: "Zed Named", source: "named", userId: 77 });
+    await send({ buildingId: 3, title: "Broken door" });
+    expect(spy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ buildingId: 3, kind: "facilities" }));
+    expect(paramsOf(callsMatching(db.executeQuery, INSERT_JOB)[0])).toMatchObject({ AssignedTo: "Zed Named", AssignedToUserID: 77 });
+    spy.mockRestore();
+  });
+
   it("leaves the job unassigned (a facilities team item) when nobody can take it", async () => {
     routeQueries(db.executeQuery, [{ match: /FROM dbo\.Buildings WHERE BuildingID/, rows: [{ BuildingID: 3 }] }, { match: INSERT_JOB, rows: [{ JobID: 42 }] }]);
     expect((await send({ buildingId: 3, title: "Broken door" })).status).toBe(200);
     expect(paramsOf(callsMatching(db.executeQuery, INSERT_JOB)[0]).AssignedToUserID).toBeNull();
+    const types = callsMatching(db.executeQuery, INSERT_EVENT).map((call) => paramsOf(call));
+    expect(types).toEqual(expect.arrayContaining([expect.objectContaining({ EventType: "no_default_assignee", Text: "No default assignee is set for facilities jobs" })]));
   });
 
   it("refuses a missing title or building and an unknown building, writing nothing", async () => {

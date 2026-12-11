@@ -70,7 +70,7 @@ function given(lastModified: Date = LOADED) {
   routeQueries(db.executeQuery, [
     { match: PREVIOUS, rows: [{ AssignedTo: "Sam", AssignedToUserID: 5, HasMoneyRecords: 0, IsContract: false, IsInternal: false, Kind: "facilities", LastModifiedDate: lastModified, Priority: "Normal", Status: "Work" }] },
     { match: UPDATE_JOB, rows: [{ JobID: 9 }] },
-    { match: /FROM dbo\.AppUsers WHERE UserID = @UserID AND IsActive = 1 AND EntraOid IS NOT NULL/, rows: [{ Hit: 1 }] },
+    { match: /FROM dbo\.AppUsers WHERE UserID = @UserID AND IsActive = 1 AND EntraOid IS NOT NULL/, rows: [{ DisplayName: "Fran", Role: "facilities" }] },
     { match: /FROM dbo\.AppUsers u\s+JOIN dbo\.Jobs j/, rows: [{ Email: "terry@example.com", EntraOid: "oid-terry", IsTest: 0, Title: "Leaking tap" }] },
   ]);
 }

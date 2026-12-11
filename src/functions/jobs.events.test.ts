@@ -242,7 +242,7 @@ describe("addJobEvent: the new assignee must have signed in", () => {
   });
 
   it("hands the job over when they have signed in", async () => {
-    mockSql([{ match: ASSIGNEE, rows: [{ Hit: 1 }] }, ...ACCEPTS]);
+    mockSql([{ match: ASSIGNEE, rows: [{ DisplayName: "Fran", Role: "facilities" }] }, ...ACCEPTS]);
 
     const res = await event({ NewAssignee: "Fay", NewAssigneeUserID: 8 });
 

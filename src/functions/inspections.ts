@@ -4,6 +4,7 @@
 // /applyInspectionOps when it reconnects. Each op carries its own UUID for
 // idempotent replay.
 
+import { canViewJobs } from "../assigneeCheck";
 import { todayInDarwin } from "../darwinDate";
 import { recordNoDefaultAssignee, resolveDefaultAssigneeCovered } from "../jobDefaultAssignee";
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
@@ -2636,7 +2637,7 @@ export async function raiseJobsFromInspection(
           ],
         );
         const jobId = inserted[0].JobID as number;
-        if (assigneeUserId === null) await recordNoDefaultAssignee(connection, jobId, "facilities", caller.name);
+        if (!namedAssignee && assigneeUserId === null) await recordNoDefaultAssignee(connection, jobId, "facilities", caller.name);
 
         // Activity feed: one creation event per job, mirroring manual creation.
         await executeQuery(
@@ -2765,11 +2766,12 @@ async function resolveAssigneeUserId(
   const rows = await executeQuery(
     connection,
     byOid
-      ? `SELECT UserID FROM dbo.AppUsers WHERE EntraOid = @Key AND IsActive = 1`
-      : `SELECT UserID FROM dbo.AppUsers WHERE DisplayName = @Key AND IsActive = 1 AND EntraOid IS NOT NULL`,
+      ? `SELECT UserID, Role FROM dbo.AppUsers WHERE EntraOid = @Key AND IsActive = 1`
+      : `SELECT UserID, Role FROM dbo.AppUsers WHERE DisplayName = @Key AND IsActive = 1 AND EntraOid IS NOT NULL`,
     [{ name: "Key", type: TYPES.NVarChar, value: byOid ? caller.id : assigneeName }],
   );
-  return rows.length === 1 && typeof rows[0].UserID === "number" ? (rows[0].UserID as number) : null;
+  // Someone who cannot open jobs is never the owner of one (the job would be lost to them).
+  return rows.length === 1 && typeof rows[0].UserID === "number" && canViewJobs(rows[0].Role) ? (rows[0].UserID as number) : null;
 }
 
 function buildJobTitle(prefix: string, levelName: string, roomName: string): string {

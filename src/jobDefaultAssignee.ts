@@ -11,6 +11,7 @@
 // visible. Absence of the settings table (migration 222 not yet applied) reads as "no named person".
 
 import { TYPES, type Connection } from "tedious";
+import { canViewJobs } from "./assigneeCheck";
 import { coverForSend } from "./absenceCover/sendCover";
 import { executeQuery } from "./db";
 import { departmentLabelOfKind, isAssignedOutside } from "./jobAssigneeDepartments";
@@ -63,7 +64,7 @@ export async function loadJobDefaults(connection: Connection): Promise<JobDefaul
   });
 }
 
-const ACTIVE_PERSON_SQL = `SELECT DisplayName FROM dbo.AppUsers WHERE UserID = @UserID AND IsActive = 1 AND EntraOid IS NOT NULL`;
+const ACTIVE_PERSON_SQL = `SELECT DisplayName, Role FROM dbo.AppUsers WHERE UserID = @UserID AND IsActive = 1 AND EntraOid IS NOT NULL`;
 
 export async function resolveDefaultAssignee(
   connection: Connection,
@@ -78,7 +79,8 @@ export async function resolveDefaultAssignee(
   }
   if (setting.assigneeUserId !== null) {
     const rows = await executeQuery(connection, ACTIVE_PERSON_SQL, [{ name: "UserID", type: TYPES.Int, value: setting.assigneeUserId }]);
-    if (rows[0]) return { name: String(rows[0].DisplayName), source: "named", userId: setting.assigneeUserId };
+    // Skipped like someone on leave when they have lost the role that lets them open jobs: the next rule applies.
+    if (rows[0] && canViewJobs(rows[0].Role)) return { name: String(rows[0].DisplayName), source: "named", userId: setting.assigneeUserId };
   }
   const manager = await resolveFacilitiesOwner(connection, 0, input.today);
   return manager ? { ...manager, source: "fallback" } : null;

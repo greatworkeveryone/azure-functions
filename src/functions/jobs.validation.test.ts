@@ -191,7 +191,7 @@ describe("upsertJob: the assignee must have signed in", () => {
   });
 
   it("creates the job for someone active who has signed in, asking about that id", async () => {
-    routeQueries(db.executeQuery, [{ match: INSERT_JOB, rows: [{ JobID: 9 }] }, { match: ASSIGNEE, rows: [{ Hit: 1 }] }]);
+    routeQueries(db.executeQuery, [{ match: INSERT_JOB, rows: [{ JobID: 9 }] }, { match: ASSIGNEE, rows: [{ DisplayName: "Fran", Role: "facilities" }] }]);
 
     const response = await create({ AssignedToUserID: 7 });
 
