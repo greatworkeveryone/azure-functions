@@ -11,7 +11,8 @@ import { authorizeWrite, badRequest, conflict, inTransaction, readJsonBody, txFa
 import { closeConnection, createRequestConnection, executeQuery } from "../db";
 import { errorMessage } from "../errorMessage";
 import { ADMIN_KIND, JOB_KINDS, type JobKind } from "../jobKinds";
-import { loadJobDefaults, type JobDefaultSetting } from "../jobDefaultAssignee";
+import { todayInDarwin } from "../darwinDate";
+import { loadJobDefaults, resolveDefaultAssignee, type JobDefaultSetting } from "../jobDefaultAssignee";
 import { record } from "../ledger";
 import { resolveLedgerActor } from "../ledger/actor";
 
@@ -103,5 +104,29 @@ export async function setJobDefault(request: HttpRequest, context: InvocationCon
   }
 }
 
+/** GET /api/getDefaultJobAssignee?kind=&buildingId=: who the server would give a new job of this kind at this building to
+ *  (the New job form shows it and says why). Read-only; the save still resolves it again, so a stale answer harms nothing. */
+export async function getDefaultJobAssignee(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
+  const auth = await authorizeWrite(request, ACTION_ROLES.editJobs.gate);
+  if (!auth.ok) return auth.response;
+  const kind = request.query.get("kind") ?? "facilities";
+  if (!JOB_KINDS.includes(kind as JobKind)) return badRequest("kind must be facilities, maintenance or admin");
+  const rawBuilding = request.query.get("buildingId");
+  const buildingId = rawBuilding === null || rawBuilding === "" ? null : Number(rawBuilding);
+  if (buildingId !== null && !Number.isInteger(buildingId)) return badRequest("buildingId must be a building");
+  let connection;
+  try {
+    connection = await createRequestConnection(auth.token);
+    const owner = await resolveDefaultAssignee(connection, { buildingId, kind, today: todayInDarwin() });
+    return { jsonBody: { assignee: owner }, status: 200 };
+  } catch (error) {
+    context.error("getDefaultJobAssignee failed:", errorMessage(error));
+    return { jsonBody: { error: "The default couldn't be looked up. Try again." }, status: 500 };
+  } finally {
+    if (connection) closeConnection(connection);
+  }
+}
+
+app.http("getDefaultJobAssignee", { authLevel: "anonymous", handler: getDefaultJobAssignee, methods: ["GET"] });
 app.http("getJobDefaults", { authLevel: "anonymous", handler: getJobDefaults, methods: ["GET"] });
 app.http("setJobDefault", { authLevel: "anonymous", handler: setJobDefault, methods: ["POST"] });

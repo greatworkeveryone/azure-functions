@@ -61,3 +61,14 @@ it("rejects a bad kind and a bad revision", async () => {
   expect((await setJobDefault(req({ ...body, kind: "x" }), ctx)).status).toBe(400);
   expect((await setJobDefault(req({ ...body, revision: "1" }), ctx)).status).toBe(400);
 });
+
+describe("getDefaultJobAssignee", () => {
+  const { getDefaultJobAssignee } = require("./jobDefaults") as Record<string, (r: HttpRequest, c: InvocationContext) => Promise<{ jsonBody?: any; status?: number }>>;
+  const get = (query: Record<string, string>) => ({ query: new URLSearchParams(query) }) as unknown as HttpRequest;
+
+  it("answers null when nobody resolves, and refuses a bad kind", async () => {
+    const res = await getDefaultJobAssignee(get({ buildingId: "3", kind: "facilities" }), ctx);
+    expect(res).toMatchObject({ jsonBody: { assignee: null }, status: 200 });
+    expect((await getDefaultJobAssignee(get({ kind: "x" }), ctx)).status).toBe(400);
+  });
+});

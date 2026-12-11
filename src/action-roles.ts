@@ -283,8 +283,8 @@ export const ACTION_ROLES = {
   },
   editJobs: {
     gate: JOB_EDIT,
-    routes: ["upsertJob", "addJobEvent", "archiveJob", "unarchiveJob", "requestJobInfo", "getJobEntryCount"],
-    why: "Create and edit jobs, add their history and move them on (the transition guard has the last word).",
+    routes: ["upsertJob", "addJobEvent", "archiveJob", "unarchiveJob", "requestJobInfo", "getJobEntryCount", "getDefaultJobAssignee"],
+    why: "Create and edit jobs, add their history and move them on (the transition guard has the last word). getDefaultJobAssignee is the New job form asking who a job of this kind at this building goes to.",
   },
   editKeys: {
     gate: [A.ADMIN, A.DIRECTOR, A.FACILITIES, A.FACILITIES_APPROVAL],
