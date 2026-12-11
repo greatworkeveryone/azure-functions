@@ -81,3 +81,14 @@ describe("getAppUsers: deactivated people", () => {
     expect(includeParam()).toBe(false);
   });
 });
+
+describe("getAppUsers: who may load the people list", () => {
+  it("lets the CFO load it, for the job assignee picker", async () => {
+    const authMock = require("../auth") as { requireRole: jest.Mock };
+    db.executeQuery.mockResolvedValue([]);
+    await getAppUsers(request(), ctx);
+    const allowed = authMock.requireRole.mock.calls[0][1] as string[];
+    expect(allowed).toEqual(expect.arrayContaining(["cfo", "facilities", "accounts"]));
+    expect(allowed).not.toContain("user");
+  });
+});

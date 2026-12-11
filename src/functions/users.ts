@@ -45,6 +45,8 @@ const VIEW_USERS_ROLES = [
   AppRole.FACILITIES_APPROVAL,
   AppRole.ACCOUNTS,
   AppRole.ACCOUNTS_APPROVAL,
+  // The CFO creates and reassigns jobs (viewJobs/editJobs), so she needs the people list for the assignee picker.
+  AppRole.CFO,
 ] as const;
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
