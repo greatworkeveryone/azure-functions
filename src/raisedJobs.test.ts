@@ -73,7 +73,10 @@ describe("the baseline role that raises jobs", () => {
   const baseline = ["user"];
   it("can raise and read its own jobs", () => {
     expect(rolesPassGate(baseline, ACTION_ROLES.raiseJob.gate)).toBe(true);
-    expect(ACTION_ROLES.raiseJob.routes).toEqual(["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports", "replyToJobQuestion"]);
+    // markMyPartDone (16 Dec) is here because any member of staff can be given a job. Its handler lets
+    // only the person the job is assigned to through, and writes a note and one notice: no read of the
+    // job, no status, no money. Adding a route to this list is a widening: review it as one.
+    expect(ACTION_ROLES.raiseJob.routes).toEqual(["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports", "replyToJobQuestion", "markMyPartDone"]);
   });
 
   it("still cannot read, edit or archive any job, or touch a quote, purchase order, invoice or payment", () => {
