@@ -98,12 +98,57 @@ describe("claimEmailAttachment", () => {
   });
 
   it("claims a genuine mail-sync attachment", async () => {
-    db.executeQuery.mockResolvedValueOnce([{ Id: 5, BlobName: EMAIL_BLOB }]);
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (/INSERT INTO Attachments/.test(sql) ? [{ Id: 5, BlobName: EMAIL_BLOB }] : []));
     const res = await claimEmailAttachment(post({ BlobName: EMAIL_BLOB, FileName: "quote.pdf", JobID: 12 }), ctx);
     expect(res.status).toBe(200);
     expect(res.jsonBody.attachment.sasUrl).toBe(`https://sas/${EMAIL_BLOB}`);
-    const params = db.executeQuery.mock.calls[0][2] as { name: string; value: unknown }[];
-    expect(params).toEqual(expect.arrayContaining([{ name: "BlobName", type: expect.anything(), value: EMAIL_BLOB }]));
+    const call = db.executeQuery.mock.calls.find((c: unknown[]) => /INSERT INTO Attachments/.test(String(c[1])));
+    expect(call?.[2]).toEqual(expect.arrayContaining([{ name: "BlobName", type: expect.anything(), value: EMAIL_BLOB }]));
+  });
+
+  describe("email screening gate (SEC-2)", () => {
+    const stored = { CreatedAt: new Date(), EmailId: 5, Findings: "[]", Level: "danger", ScreeningId: 9, ToneLabels: null, ToneRefusal: null, ToneStatus: "ok" };
+    function world(o: { flag?: boolean; carriers?: unknown[]; overrides?: unknown[]; fail?: RegExp }) {
+      db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+        if (o.fail?.test(sql)) throw new Error("db down");
+        if (/FROM dbo\.FeatureFlags/.test(sql)) return o.flag === false ? [] : [{ FeatureKey: "emailScreening", RoleName: "director", Visibility: "enabled" }];
+        if (/CHARINDEX\(@BlobName/.test(sql)) return o.carriers ?? [{ EmailID: 5 }];
+        if (/FROM dbo\.EmailScreenings s/.test(sql)) return [stored];
+        if (/FROM dbo\.EmailScreeningOverrides/.test(sql)) return o.overrides ?? [];
+        if (/INSERT INTO Attachments/.test(sql)) return [{ Id: 5 }];
+        return [];
+      });
+    }
+    const inserted = () => sqlCalls().some((q) => /INSERT INTO Attachments/.test(q));
+    const claim = () => claimEmailAttachment(post({ BlobName: EMAIL_BLOB, FileName: "inv.pdf", JobID: 12 }), ctx);
+    beforeEach(() => require("../features/flags").resetFeatureFlagCache());
+
+    it("refuses a danger email's file with 422 and copies nothing", async () => {
+      world({});
+      const res = await claim();
+      expect(res.status).toBe(422);
+      expect(res.jsonBody.code).toBe("email_screening_danger");
+      expect(inserted()).toBe(false);
+    });
+    it("allows it once a manager has overridden that screening", async () => {
+      world({ overrides: [{ OverrideId: 1, ScreeningId: 9, UserId: 3, Reason: "known supplier", CreatedAt: new Date() }] });
+      expect((await claim()).status).toBe(200);
+      expect(inserted()).toBe(true);
+    });
+    it("fails closed when the screening cannot be read, or no email carries the file", async () => {
+      world({ fail: /FROM dbo\.EmailScreenings s/ });
+      expect((await claim()).status).toBe(503);
+      world({ carriers: [] });
+      expect((await claim()).status).toBe(503);
+      world({ fail: /CHARINDEX/ });
+      expect((await claim()).status).toBe(503);
+      expect(inserted()).toBe(false);
+    });
+    it("changes nothing while the emailScreening flag is off", async () => {
+      world({ flag: false });
+      expect((await claim()).status).toBe(200);
+      expect(sqlCalls().some((q) => /CHARINDEX/.test(q))).toBe(false);
+    });
   });
 });
 

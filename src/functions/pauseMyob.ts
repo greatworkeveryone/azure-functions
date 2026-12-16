@@ -25,7 +25,20 @@ import { errorMessage } from "../errorMessage";
 export async function pauseMyob(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
-  const roles = await rolesForRequest(request);
+  // A failed role lookup is retried once, then answers 503 (retryable), never a bare 500. It never grants: with no roles
+  // read nobody is let through, so the pause button stays refused until the lookup works.
+  let roles: string[];
+  try {
+    const read = () => rolesForRequest(request, { throwOnKeyFetch: true });
+    roles = await read().catch(read);
+  } catch (error) {
+    context.error("pauseMyob role lookup failed:", errorMessage(error));
+    return {
+      headers: { "Retry-After": "1" },
+      jsonBody: { error: "We could not check your permission just now, so nothing was changed. Press Pause everything again in a moment." },
+      status: 503,
+    };
+  }
   if (!canPauseMyob(roles)) return forbiddenResponse("Only the CFO, directors and admins can pause MYOB");
   // No money gate here on purpose: this is the emergency stop (src/money-gated-routes.ts).
 

@@ -218,11 +218,12 @@ export function noticesFromContext(context: Record<string, unknown> | null | und
 }
 
 /**
- * The people a thing was sent to as a cover, as recorded on its escalation rows when it was sent (any status). They keep
- * the right to act on it after the away person returns, until the returned person takes it back (notes/m2, rule 5).
+ * The people a thing was sent to as a cover, as recorded on its live escalation rows (open or acknowledged) that still
+ * target them. They keep the right to act on it after the away person returns, until the returned person takes it back
+ * (notes/m2, rule 5): a take-back moves the row's target, so the old cover drops out here.
  */
 export async function recordedCoverIds(connection: Connection, subjectType: string, subjectId: string): Promise<number[]> {
-  const rows = await executeQuery(connection, "SELECT Context FROM dbo.Escalations WHERE SubjectType = @SubjectType AND SubjectId = @SubjectId", [
+  const rows = await executeQuery(connection, "SELECT Context, TargetUserId FROM dbo.Escalations WHERE SubjectType = @SubjectType AND SubjectId = @SubjectId AND Status IN ('open', 'acknowledged')", [
     { name: "SubjectType", type: TYPES.NVarChar, value: subjectType },
     { name: "SubjectId", type: TYPES.NVarChar, value: subjectId },
   ]);
@@ -235,7 +236,8 @@ export async function recordedCoverIds(connection: Connection, subjectType: stri
       continue;
     }
     for (const redirect of Array.isArray((context as { coverRedirects?: unknown } | null)?.coverRedirects) ? ((context as { coverRedirects: { toUserId?: unknown }[] }).coverRedirects) : []) {
-      if (typeof redirect?.toUserId === "number") ids.add(redirect.toUserId);
+      // Only while the row is live and still aimed at that cover (a NULL target, as on multi-approver leave rows, counts as still aimed): a take-back moves TargetUserId and leaves the recorded redirect.
+      if (typeof redirect?.toUserId === "number" && (row.TargetUserId == null || Number(row.TargetUserId) === redirect.toUserId)) ids.add(redirect.toUserId);
     }
   }
   return [...ids];

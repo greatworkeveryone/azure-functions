@@ -309,7 +309,7 @@ describe("an approver who is away, back tomorrow", () => {
     // Nobody is away now: recomputing would say no. The row written at send time says Other manager was the cover.
     jest.mocked(coverForSend).mockResolvedValue({ redirects: [], userIds: [2] });
     query.mockImplementation(async (_c, sql) =>
-      sql.includes("FROM dbo.Escalations") ? [{ Context: JSON.stringify({ coverRedirects: [{ fromName: "Manager", toUserId: 3 }] }) }] : [{ RequestId: 9, UserId: 1, Status: "pending", Revision: 1 }],
+      sql.includes("FROM dbo.Escalations") ? [{ Context: JSON.stringify({ coverRedirects: [{ fromName: "Manager", toUserId: 3 }] }), TargetUserId: 3 }] : [{ RequestId: 9, UserId: 1, Status: "pending", Revision: 1 }],
     );
     actor = "other";
     expect((await decideLeaveRequest(req(), context)).status).toBe(200);
@@ -317,6 +317,33 @@ describe("an approver who is away, back tomorrow", () => {
     actor = "cfo";
     roles = [AppRole.CFO];
     expect((await decideLeaveRequest(req(), context)).status).toBe(403);
+  });
+
+  it("refuses the old cover once the approver has taken it back, and lets the approver decide", async () => {
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [], userIds: [2] });
+    const sqls: string[] = [];
+    query.mockImplementation(async (_c, sql) => {
+      if (!sql.includes("FROM dbo.Escalations")) return [{ RequestId: 9, UserId: 1, Status: "pending", Revision: 1 }];
+      sqls.push(sql);
+      // Take-back: the row now targets the approver (2) but still carries the recorded redirect to 3.
+      return [{ Context: JSON.stringify({ coverRedirects: [{ fromName: "Manager", toUserId: 3 }] }), TargetUserId: 2 }];
+    });
+    actor = "other";
+    expect((await decideLeaveRequest(req(), context)).status).toBe(403);
+    expect(sqls[0]).toContain("Status IN ('open', 'acknowledged')");
+    actor = "manager";
+    expect((await decideLeaveRequest(req(), context)).status).toBe(200);
+  });
+
+  it("keeps a cover on a multi-approver request, whose live row has no target, while away and after the approver returns", async () => {
+    query.mockImplementation(async (_c, sql) =>
+      sql.includes("FROM dbo.Escalations") ? [{ Context: JSON.stringify({ coverRedirects: [{ fromName: "Manager", toUserId: 3 }] }), TargetUserId: null }] : [{ RequestId: 9, UserId: 1, Status: "pending", Revision: 1 }],
+    );
+    actor = "other";
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [redirect], userIds: [3] });
+    expect((await decideLeaveRequest(req(), context)).status).toBe(200);
+    jest.mocked(coverForSend).mockResolvedValue({ redirects: [], userIds: [2] });
+    expect((await decideLeaveRequest(req(), context)).status).toBe(200);
   });
 
   it("refuses a cover who is not someone the leave rules accept, before asking who covers", async () => {
