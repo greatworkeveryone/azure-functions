@@ -319,6 +319,9 @@ export const LEDGER_ACTIONS = {
   "escalation.withdraw": { exception: true, reasonRequired: true, subjects: ["escalation"] },
   // JA: who a new job of each kind goes to when nobody is named (Admin > Job defaults).
   "job_defaults.set": { exception: false, reasonRequired: false, subjects: ["job_defaults"] },
+  // DE-4: a procedure taken out of the library, and brought back. Its versions are never touched.
+  "procedure.archive": { exception: false, reasonRequired: false, subjects: ["procedure"] },
+  "procedure.restore": { exception: false, reasonRequired: false, subjects: ["procedure"] },
   // UX4: an admin setting a feature, or a section's features, on, off or preview for every role at once (Admin > Features).
   "feature_flag.set_all": { exception: false, reasonRequired: false, subjects: ["feature_flag"] },
 

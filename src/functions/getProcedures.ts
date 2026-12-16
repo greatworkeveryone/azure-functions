@@ -42,6 +42,21 @@ async function listApprovers(context: InvocationContext): Promise<Array<{ name: 
   }
 }
 
+/**
+ * The procedures archived (DE-4, migration 227), by slug. Read apart from the main query so a database without the
+ * columns still lists every procedure, as before: an unreadable answer is "none archived".
+ */
+async function readArchived(connection: Awaited<ReturnType<typeof createRequestConnection>>): Promise<Map<string, { at: string; by: string | null }>> {
+  const archived = new Map<string, { at: string; by: string | null }>();
+  try {
+    const rows = await executeQuery(connection, "SELECT Slug, ArchivedAt, ArchivedBy FROM dbo.Procedures WHERE ArchivedAt IS NOT NULL");
+    for (const row of rows) if (row.ArchivedAt) archived.set(String(row.Slug), { at: toIsoDateTime(row.ArchivedAt) ?? "", by: (row.ArchivedBy as string | null) ?? null });
+  } catch {
+    // The columns are not there yet: nothing is archived.
+  }
+  return archived;
+}
+
 export async function getProcedures(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
@@ -57,9 +72,13 @@ export async function getProcedures(request: HttpRequest, context: InvocationCon
   // roles can't be read they get what is for everyone: fail closed.
   const roles = (await readCallerRoles(request)) ?? [];
 
+  // ?archived=true lists only the archived ones, for the people who manage the library; otherwise they are left out.
+  const archivedOnly = isEditor && request.query?.get?.("archived") === "true";
+
   let connection;
   try {
     connection = await createRequestConnection(token);
+    const archived = await readArchived(connection);
     const rows = await executeQuery(
       connection,
       `SELECT p.Slug, p.Category, p.Audience, p.SortOrder, p.Owner, p.EndorsementAuthority, p.EndorsementVersion, p.SectionId, sec.Name AS SectionName,
@@ -80,7 +99,9 @@ export async function getProcedures(request: HttpRequest, context: InvocationCon
       if (!record) {
         const audience = splitAudience(row.Audience);
         if (!canAccessProcedure(roles, audience, String(row.EndorsementAuthority ?? "team"))) continue;
+        if (archived.has(slug) !== archivedOnly) continue;
         record = {
+          ...(archived.has(slug) ? { archivedAt: archived.get(slug)!.at, archivedBy: archived.get(slug)!.by } : {}),
           audience,
           endorsementAuthority: row.EndorsementAuthority ?? "team",
           endorsementVersion: Number(row.EndorsementVersion ?? 0),

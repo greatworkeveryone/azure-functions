@@ -40,6 +40,7 @@ export type LedgerSubjectType =
   | "myob_proposal"
   | "occupancy"
   | "payment"
+  | "procedure"
   | "purchase_order"
   | "quote"
   | "rate_step"

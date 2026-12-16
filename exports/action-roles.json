@@ -463,6 +463,12 @@
     "facilities",
     "facilities_manager"
   ],
+  "proposeToMyob": [
+    "accounts_manager",
+    "cfo",
+    "director",
+    "facilities_manager"
+  ],
   "raiseEscalation": [
     "accounts",
     "accounts_manager",
