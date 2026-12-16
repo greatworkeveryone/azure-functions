@@ -43,13 +43,19 @@ export const ASSET_DETAIL_COLUMNS = `${ASSET_LIST_COLUMNS}, a.Specs`;
 // Assets.Version (migration 224) is applied by hand and can lag the deploy: detect it once per
 // instance and, while it is absent, read and write exactly as before (no rowVersion, no stale check).
 let versionColumn: Promise<boolean> | null = null;
+let versionCheckedAt = 0;
+/** While the column is absent, ask again at most this often, so applying migration 224 needs no restart. */
+export const VERSION_REPROBE_MS = 5 * 60 * 1000;
 
 export function resetAssetVersionProbe(): void {
   versionColumn = null;
+  versionCheckedAt = 0;
 }
 
-export async function assetsHaveVersion(connection: Connection): Promise<boolean> {
+export async function assetsHaveVersion(connection: Connection, now: number = Date.now()): Promise<boolean> {
+  if (versionColumn && now - versionCheckedAt >= VERSION_REPROBE_MS && !(await versionColumn)) versionColumn = null;
   if (!versionColumn) {
+    versionCheckedAt = now;
     versionColumn = executeQuery(connection, `SELECT COL_LENGTH(N'dbo.Assets', N'Version') AS Len`, []).then((rows) => {
       const present = rows[0]?.Len != null;
       if (!present) console.warn("dbo.Assets.Version is missing (migration 224 not applied): asset edits are not version-checked");
@@ -62,7 +68,7 @@ export async function assetsHaveVersion(connection: Connection): Promise<boolean
 
 /** The asset column list, with the version when the column exists. */
 export async function assetColumns(connection: Connection, base: string): Promise<string> {
-  return (await assetsHaveVersion(connection)) ? `${base}, a.Version` : base;
+  return (await assetsHaveVersion(connection, Date.now())) ? `${base}, a.Version` : base;
 }
 
 export const ASSET_FROM = `

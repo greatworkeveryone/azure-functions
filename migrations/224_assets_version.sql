@@ -17,7 +17,7 @@
 --
 -- RUNBOOK: 224 may follow the deploy. The asset routes detect the column once per instance and,
 -- while it is missing, read and write as before (no rowVersion, no stale check, a warning is logged);
--- restart the Function App after applying it so the check turns on.
+-- the check turns on within five minutes of applying it, no restart needed.
 
 IF COL_LENGTH('dbo.Assets', 'Version') IS NULL
   ALTER TABLE dbo.Assets ADD Version ROWVERSION;
