@@ -69,7 +69,7 @@ const ADMIN_TEST_ONLY = "admin acts on test records only (beta sprint decision 4
 export const ACTION_ROLES = {
   viewDocumentation: { gate: [A.USER], routes: ["getDocumentRegister", "downloadRegisterDocument", "askLibrary", "getLibrarySections"], why: "Unified metadata discovery; each source retains its own role/audience and test-data filters. User-only readers see procedures only. Ask the Library (askLibrary) answers from passages the browser chose out of the procedures this person can already read; the gateway adds its own switch and rate limit." },
   editRegisterDocuments: { gate: VIEW_ASSETS_ROLES, routes: ["uploadRegisterDocument", "updateRegisterDocument", "replaceRegisterDocument", "withdrawRegisterDocument"], why: "Record original operational documents. Metadata updates, replacing with a newer copy and withdrawing require ownership or management; tenancy scope additionally requires tenancy access." },
-  restoreRegisterDocuments: { gate: [A.ADMIN, A.DIRECTOR], routes: ["restoreRegisterDocument"], why: "Bring a withdrawn register document back (admin and directors). A replaced document is never brought back: the newer copy is the current one." },
+  restoreRegisterDocuments: { gate: [A.ADMIN, A.DIRECTOR], routes: ["restoreRegisterDocument", "undoRegisterDocumentReplacement"], why: "Bring a withdrawn register document back, or undo a replacement so the old copy is current again (admin and directors)." },
   viewMajorEvents: { gate: EVENT_READ_ROLES, match: "exact", routes: ["getMajorEvents", "getMajorEvent", "addMajorEventEntry", "uploadMajorEventDocument", "getMajorEventDocument", "exportMajorEventPack"], why: "Operational event coordination for operational staff; each event further restricts reads and contributions to its selected audience, always including its management authority." },
   manageOperationalEvents: { gate: [A.ADMIN, ...OPERATIONAL_EVENT_MANAGERS], match: "exact", routes: [], why: "Admin, facilities managers and directors create/edit operational event plans; only facilities managers/directors close them." },
   manageFinancialEvents: { gate: [A.ADMIN, ...FINANCIAL_EVENT_MANAGERS], match: "exact", routes: [], why: "Admin and CFO/directors create/edit financial event plans; only CFO/directors close them. No money approval authority is granted." },
@@ -248,8 +248,8 @@ export const ACTION_ROLES = {
   deleteAnyInspection: {
     gate: [A.ADMIN, A.DIRECTOR, A.FACILITIES, A.FACILITIES_APPROVAL],
     refused: [A.FACILITIES],
-    routes: ["deleteInspection"],
-    why: "Delete any inspection. Plain facilities delete only their own (deleteInspection's own-row rule).",
+    routes: ["deleteInspection", "restoreInspection"],
+    why: "Delete (archive) or restore any inspection. Plain facilities delete only their own (deleteInspection's own-row rule).",
   },
   deleteInvoice: {
     gate: [A.ACCOUNTS_APPROVAL],

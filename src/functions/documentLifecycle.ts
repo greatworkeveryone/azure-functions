@@ -191,6 +191,37 @@ export async function restoreRegisterDocument(req: HttpRequest, ctx: InvocationC
   );
 }
 
+// Undo a replacement (DL-10): the old copy's superseded marker is cleared so both copies are current.
+// The newer copy is left alone; the person can withdraw it. Same roles as restoreRegisterDocument.
+export async function undoRegisterDocumentReplacement(req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> {
+  return withDocumentRegister(
+    req,
+    ctx,
+    true,
+    async (request, s) => {
+      const body = await readJsonBody(request);
+      const id = idOf(String(body?.documentId ?? ""));
+      if (!id || !Number.isInteger(body?.revision)) return badRequest("Document ID and revision required");
+      const result = await inTransaction(s.connection, async () => {
+        const row = await rowFor(s, id, true);
+        if (!row) return txFail(notFound("Document not found"));
+        if (row.Revision !== body!.revision) return txFail(conflict("Document changed; refresh before undoing the replacement"));
+        if (!row.SupersededAt) return txFail(conflict("This document has not been replaced"));
+        await executeQuery(
+          s.connection,
+          "UPDATE dbo.RegisterDocuments SET SupersededByDocumentId=NULL,SupersededAt=NULL,Revision=Revision+1,UpdatedAt=SYSUTCDATETIME() WHERE DocumentId=@Id AND Revision=@Revision AND SupersededAt IS NOT NULL",
+          [int("Id", id), int("Revision", row.Revision as number)],
+        );
+        await audit(s, id, "replacement_undone", { previousReplacedBy: row.SupersededByDocumentId ?? null });
+        return txOk({ undone: true });
+      });
+      return result.ok ? { status: 200, jsonBody: result.value } : result.response;
+    },
+    ACTION_ROLES.restoreRegisterDocuments.gate,
+  );
+}
+
 app.http("replaceRegisterDocument", { authLevel: "anonymous", handler: replaceRegisterDocument, methods: ["POST"] });
 app.http("withdrawRegisterDocument", { authLevel: "anonymous", handler: withdrawRegisterDocument, methods: ["POST"] });
 app.http("restoreRegisterDocument", { authLevel: "anonymous", handler: restoreRegisterDocument, methods: ["POST"] });
+app.http("undoRegisterDocumentReplacement", { authLevel: "anonymous", handler: undoRegisterDocumentReplacement, methods: ["POST"] });
