@@ -411,6 +411,13 @@
     "cfo",
     "director"
   ],
+  "manageTenancyDocuments": [
+    "accounts",
+    "accounts_manager",
+    "admin",
+    "cfo",
+    "director"
+  ],
   "manageTestData": [
     "admin"
   ],

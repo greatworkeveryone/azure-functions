@@ -55,6 +55,7 @@ const base = {
   Title: "Fire certificate",
 };
 let row: Record<string, unknown>;
+let cleared: Record<string, unknown>[] = [{ DocumentId: 4 }];
 const replaceReq = (meta: Record<string, unknown>, over: Partial<{ type: string; bytes: Buffer }> = {}) =>
   ({
     formData: async () =>
@@ -68,6 +69,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   roles = [AppRole.FACILITIES];
   row = { ...base };
+  cleared = [{ DocumentId: 4 }];
   jest.mocked(uploadBlob).mockResolvedValue({ blobName: "documentation/new.pdf" } as never);
   query.mockImplementation(async (_c, sql) => {
     const text = sql as string;
@@ -75,6 +77,7 @@ beforeEach(() => {
     if (text.includes("FROM dbo.Buildings")) return [{ BuildingID: -7 }];
     if (text.startsWith("INSERT dbo.RegisterDocuments ")) return [{ DocumentId: 9 }];
     if (text.includes("SupersededByDocumentId=@New")) return [{ DocumentId: 4 }];
+    if (text.includes("SupersededByDocumentId=NULL,SupersededAt=NULL")) return cleared;
     return [];
   });
 });
@@ -197,6 +200,21 @@ describe("undo replacement", () => {
     expect((await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 2 }), context)).status).toBe(409);
     row = { ...base };
     expect((await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 3 }), context)).status).toBe(409);
+    expect(sqls().some((s) => s.includes("SupersededByDocumentId=NULL"))).toBe(false);
+  });
+
+  it("answers 409 and writes no audit row when the update changed nothing", async () => {
+    roles = [AppRole.ADMIN];
+    row = { ...base, SupersededAt: new Date(), SupersededByDocumentId: 9 };
+    cleared = [];
+    expect((await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 3 }), context)).status).toBe(409);
+    expect(sqls().some((s) => s.includes("INSERT dbo.RegisterDocumentAudit"))).toBe(false);
+  });
+
+  it("applies the same readable check as the other lifecycle routes: a document on an archived tenancy is not found", async () => {
+    roles = [AppRole.DIRECTOR];
+    row = { ...base, SupersededAt: new Date(), SupersededByDocumentId: 9, TenantId: 5, TenantArchivedAt: new Date() };
+    expect((await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 3 }), context)).status).toBe(404);
     expect(sqls().some((s) => s.includes("SupersededByDocumentId=NULL"))).toBe(false);
   });
 });

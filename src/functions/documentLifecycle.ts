@@ -204,14 +204,15 @@ export async function undoRegisterDocumentReplacement(req: HttpRequest, ctx: Inv
       if (!id || !Number.isInteger(body?.revision)) return badRequest("Document ID and revision required");
       const result = await inTransaction(s.connection, async () => {
         const row = await rowFor(s, id, true);
-        if (!row) return txFail(notFound("Document not found"));
+        if (!row || !readable(s, row, true)) return txFail(notFound("Document not found"));
         if (row.Revision !== body!.revision) return txFail(conflict("Document changed; refresh before undoing the replacement"));
         if (!row.SupersededAt) return txFail(conflict("This document has not been replaced"));
-        await executeQuery(
+        const cleared = await executeQuery(
           s.connection,
-          "UPDATE dbo.RegisterDocuments SET SupersededByDocumentId=NULL,SupersededAt=NULL,Revision=Revision+1,UpdatedAt=SYSUTCDATETIME() WHERE DocumentId=@Id AND Revision=@Revision AND SupersededAt IS NOT NULL",
+          "UPDATE dbo.RegisterDocuments SET SupersededByDocumentId=NULL,SupersededAt=NULL,Revision=Revision+1,UpdatedAt=SYSUTCDATETIME() OUTPUT INSERTED.DocumentId WHERE DocumentId=@Id AND Revision=@Revision AND SupersededAt IS NOT NULL",
           [int("Id", id), int("Revision", row.Revision as number)],
         );
+        if (cleared.length !== 1) return txFail(conflict("Document changed; refresh before undoing the replacement"));
         await audit(s, id, "replacement_undone", { previousReplacedBy: row.SupersededByDocumentId ?? null });
         return txOk({ undone: true });
       });
