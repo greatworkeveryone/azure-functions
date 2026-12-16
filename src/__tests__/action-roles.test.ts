@@ -27,6 +27,10 @@ describe("the export", () => {
 });
 
 describe("the table", () => {
+  it("lists every library-section route under manageLibrarySections, restore included", () => {
+    expect(ACTION_ROLES.manageLibrarySections.routes).toEqual(expect.arrayContaining(["saveLibrarySection", "reorderLibrarySections", "archiveLibrarySection", "mergeLibrarySections", "restoreLibrarySection"]));
+  });
+
   // archiveJob's gate is editJobs; who may archive a job they didn't create is
   // archiveAnyJob's literal list, swept with a probe (action-roles.parity.test).
   const SHARED_ROUTES: Record<string, string[]> = { archiveJob: ["archiveAnyJob", "editJobs"], saveOwningEntity: ["addOwningEntity", "manageOwningEntities"] };

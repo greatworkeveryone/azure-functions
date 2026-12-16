@@ -303,7 +303,7 @@ export const ACTION_ROLES = {
   },
   manageLibrarySections: {
     gate: [A.ADMIN, A.FACILITIES_APPROVAL, A.ACCOUNTS_APPROVAL],
-    routes: ["saveLibrarySection", "reorderLibrarySections", "archiveLibrarySection", "mergeLibrarySections"],
+    routes: ["saveLibrarySection", "reorderLibrarySections", "archiveLibrarySection", "mergeLibrarySections", "restoreLibrarySection"],
     why: "Keep the library's list of sections: add, rename, set the owner, reorder, archive (refused while procedures use it) and merge. Admin and the team managers (directors and the CFO through the hierarchy); every change is audited.",
   },
   editAgreedServices: {
