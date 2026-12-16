@@ -1,7 +1,8 @@
 /// <reference types="jest" />
 // DL-11: an archived lease document can be brought back by the roles that archive it, ledgered.
 import { HttpRequest, InvocationContext } from "@azure/functions";
-import { clearRoleCache } from "../auth";
+import { AppRole, clearRoleCache, rolesPassGate } from "../auth";
+import { ALL_ROLES } from "../action-roles";
 
 jest.mock("@azure/functions", () => {
   const actual = jest.requireActual("@azure/functions");
@@ -37,6 +38,9 @@ const req = (roles: string, body: unknown): HttpRequest => {
 const ctx = { error: jest.fn(), log: jest.fn(), warn: jest.fn() } as unknown as InvocationContext;
 const sqls = () => (db.executeQuery.mock.calls as unknown[][]).map((c) => c[1] as string);
 let docRow: Record<string, unknown> | null;
+// The attachment's own tenancy. The lookup answers only when the TenantId parameter matches it AND the SQL
+// really filters on it, so dropping `ta.TenantId = @TenantId` from the query lets another tenancy's file through.
+let attachmentTenant = 7;
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -44,7 +48,13 @@ beforeEach(() => {
   process.env.DEV_ROLE_OVERRIDE_ENABLED = "true";
   process.env.AZURE_FUNCTIONS_ENVIRONMENT = "Development";
   docRow = { ArchivedAt: new Date("2026-11-01"), ArchivedBy: "Ann", BuildingId: 3, OriginalName: "lease.pdf" };
-  db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM dbo.TenancyAttachments") ? (docRow ? [docRow] : []) : []));
+  attachmentTenant = 7;
+  db.executeQuery.mockImplementation(async (_c: unknown, sql: string, params: { name: string; value: unknown }[] = []) => {
+    if (!sql.includes("FROM dbo.TenancyAttachments")) return [];
+    const asked = params.find((p) => p.name === "TenantId")?.value;
+    const filtersOnTenant = /WHERE[\s\S]*ta\.TenantId\s*=\s*@TenantId/.test(sql);
+    return docRow && (!filtersOnTenant || asked === attachmentTenant) ? [docRow] : [];
+  });
 });
 
 describe("restoreTenancyDocument", () => {
@@ -62,8 +72,15 @@ describe("restoreTenancyDocument", () => {
     expect(db.commitTransaction).toHaveBeenCalled();
   });
 
-  it.each(["facilities", "facilities_manager"])("refuses %s with 403", async (role) => {
+  it.each(ALL_ROLES.filter((role) => !rolesPassGate([role], [AppRole.ACCOUNTS, AppRole.ACCOUNTS_APPROVAL, AppRole.ADMIN, AppRole.DIRECTOR])))("refuses %s with 403", async (role) => {
     expect((await restoreTenancyDocument(req(role, body), ctx)).status).toBe(403);
+    expect(sqls().some((s) => /ArchivedAt = NULL/.test(s))).toBe(false);
+    expect(ledger.record).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file that belongs to another tenancy with 404, restoring nothing", async () => {
+    attachmentTenant = 8;
+    expect((await restoreTenancyDocument(req("admin", body), ctx)).status).toBe(404);
     expect(sqls().some((s) => /ArchivedAt = NULL/.test(s))).toBe(false);
     expect(ledger.record).not.toHaveBeenCalled();
   });
