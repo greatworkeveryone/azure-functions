@@ -38,6 +38,18 @@ const FEATURE_KEYS = [
   "tenancyScheduleReport", "tenancyVacancies", "timesheets", "usageAnalytics",
 ] as const;
 
+// The mapped flag list is the same for everyone who passes the role check, so one copy is held in this Function
+// instance for 30 seconds (EFF-3). Another instance may serve a copy up to 30 s old: flags are a rollout tool, not a
+// boundary (see the header). Only flags are cached here, never roles, approval limits or anything that gates money
+// or access. An edit clears this instance's copy at once.
+const FLAGS_TTL_MS = 30_000;
+let flagsCache: { expiresAt: number; flags: unknown[] } | null = null;
+
+/** Drops this instance's cached flags; an edit calls it, and tests do. */
+export function clearFeatureFlagCache(): void {
+  flagsCache = null;
+}
+
 export async function getFeatureFlags(
   request: HttpRequest,
   context: InvocationContext,
@@ -49,6 +61,8 @@ export async function getFeatureFlags(
   // as the caller, Azure SQL validated this token for us; now nothing else does.
   const denied = await requireRole(request, [AppRole.USER]);
   if (denied) return denied;
+
+  if (flagsCache && Date.now() < flagsCache.expiresAt) return { status: 200, jsonBody: { featureFlags: flagsCache.flags } };
 
   let connection;
   try {
@@ -71,6 +85,7 @@ export async function getFeatureFlags(
         visibility: String(row.Visibility),
       }));
 
+    flagsCache = { expiresAt: Date.now() + FLAGS_TTL_MS, flags: featureFlags };
     return { status: 200, jsonBody: { featureFlags } };
   } catch (error: any) {
     context.error("getFeatureFlags failed:", error.message);
@@ -129,8 +144,10 @@ export async function upsertFeatureFlag(
       ],
     );
 
+    clearFeatureFlagCache();
     return { status: 200, jsonBody: { ok: true } };
   } catch (error: any) {
+    clearFeatureFlagCache();
     context.error("upsertFeatureFlag failed:", error.message);
     return errorResponse("Upsert feature flag failed", error.message);
   } finally {
@@ -222,9 +239,11 @@ export async function setFeatureStates(request: HttpRequest, context: Invocation
       }
       return txOk(rows);
     });
+    clearFeatureFlagCache();
     if (!result.ok) return result.response;
     return { jsonBody: { featureFlags: result.value }, status: 200 };
   } catch (error) {
+    clearFeatureFlagCache();
     context.error("setFeatureStates failed:", errorMessage(error));
     return { jsonBody: { error: "The change couldn't be saved. Try again." }, status: 500 };
   } finally {
