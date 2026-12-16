@@ -89,6 +89,8 @@ const JOB_COLUMNS = `
   -- raised after an event says so without a column of its own.
   (SELECT si.Reason FROM dbo.Inspections si WHERE si.Id = Jobs.SourceInspectionId) AS SourceInspectionReason,
   (SELECT si.EventLabel FROM dbo.Inspections si WHERE si.Id = Jobs.SourceInspectionId) AS SourceInspectionEventLabel,
+  -- The linked work request's myBuildings job code (EFF-1), so the Job Board need not load every work request to print it.
+  (SELECT wr.JobCode FROM dbo.WorkRequests wr WHERE wr.WorkRequestID = Jobs.WorkRequestID) AS WorkRequestJobCode,
   AwaitingRole,
   PreBlockStatus, PreBlockAwaitingRole,
   AcknowledgedAt, AcknowledgedBy, EscalatedAt, StatusSince,

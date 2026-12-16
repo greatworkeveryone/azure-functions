@@ -424,8 +424,8 @@ export const ACTION_ROLES = {
   },
   viewEmailRouting: {
     gate: [A.FACILITIES, A.FACILITIES_APPROVAL, A.ACCOUNTS, A.ACCOUNTS_APPROVAL],
-    routes: ["getEmailRouting", "getEmailScreenings"],
-    why: "See, on each Incoming email, which mailbox it came from, who has it and why, and the send it replies to. Same people as read Incoming itself (getEmails). Also reads each email's screening result (getEmailScreenings, U4).",
+    routes: ["getEmailRouting", "getEmailScreenings", "getWorkRequestCount"],
+    why: "See, on each Incoming email, which mailbox it came from, who has it and why, and the send it replies to. Same people as read Incoming itself (getEmails). Also reads each email's screening result (getEmailScreenings, U4), and the work request count the Overview shows (getWorkRequestCount: the same people as read the Job Intake list).",
   },
   triageIncomingEmail: {
     gate: [A.FACILITIES_APPROVAL, A.ACCOUNTS_APPROVAL],
