@@ -14,7 +14,14 @@ export interface ApprovalLimit {
  * because many callers and tests refer to it.
  */
 export async function getCachedApprovalLimits(connection: Connection): Promise<ApprovalLimit[]> {
-  return (await executeQuery(connection, `SELECT RoleName, MaxApprovalAmount FROM ApprovalLimits`)) as ApprovalLimit[];
+  try {
+    return (await executeQuery(connection, `SELECT RoleName, MaxApprovalAmount FROM ApprovalLimits`)) as ApprovalLimit[];
+  } catch (error) {
+    // Fails closed: no defaults are substituted, so every approval path that needs the limits stops with an error.
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error(`[approval-limits] could not read dbo.ApprovalLimits (missing SELECT grant for the connection's identity, or the database is unreachable): ${detail}`);
+    throw new Error(`Could not read the approval limits, so nothing was approved: ${detail}`);
+  }
 }
 
 /** Kept so existing callers still compile; there is nothing to clear. */
