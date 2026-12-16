@@ -89,7 +89,7 @@ function quote(col: string): string {
  */
 export const WR_OVERLAY_JOIN =
   "LEFT JOIN WorkRequestOverrides o ON o.WorkRequestID = wr.WorkRequestID " +
-  "LEFT JOIN (SELECT WorkRequestID, COUNT(*) AS AttachmentCount FROM Attachments GROUP BY WorkRequestID) ac " +
+  "LEFT JOIN (SELECT WorkRequestID, COUNT(*) AS AttachmentCount FROM Attachments WHERE ArchivedAt IS NULL GROUP BY WorkRequestID) ac " +
   "ON ac.WorkRequestID = wr.WorkRequestID";
 
 // ── Pure-logic helpers, used in tests and from the endpoint handler ──────────

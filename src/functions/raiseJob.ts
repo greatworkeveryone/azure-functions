@@ -186,7 +186,7 @@ export async function getMyJob(request: HttpRequest, context: InvocationContext)
     );
     const files = await executeQuery(
       connection,
-      `SELECT Id, BlobName, OriginalName FROM dbo.Attachments WHERE JobID = @JobID AND ContentType LIKE N'image/%' ORDER BY UploadedAt ASC`,
+      `SELECT Id, BlobName, OriginalName FROM dbo.Attachments WHERE JobID = @JobID AND ArchivedAt IS NULL AND ContentType LIKE N'image/%' ORDER BY UploadedAt ASC`,
       [{ name: "JobID", type: TYPES.Int, value: jobId }],
     );
     const money = await moneyLinksOfJob(connection, jobId);

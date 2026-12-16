@@ -12,7 +12,7 @@ import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/fu
 import { TYPES } from "tedious";
 import { beginTransaction, closeConnection, commitTransaction, createRequestConnection, executeQuery, rollbackTransaction } from "../db";
 import { AppRole, extractToken, oidFromToken, requireRole, rolesForRequest, verifiedIdentityFromRequest, errorResponse, unauthorizedResponse, forbiddenResponse } from "../auth";
-import { deleteBlob, generateReadSasUrl, uploadBlob } from "../blob-storage";
+import { generateReadSasUrl, uploadBlob } from "../blob-storage";
 import { ATTACHMENT_SHAPE, EMAIL_ATTACHMENT_SHAPE, isBlobName, WR_ATTACHMENTS_SHAPES } from "../blob-names";
 import { uploadAttachment } from "../mybuildings-client";
 import { bytesMatchMediaType, isAllowedContentType, MAX_SIZE_BYTES, normaliseMediaType } from "../upload-constants";
@@ -240,12 +240,12 @@ async function handleGetAttachments(request: HttpRequest, context: InvocationCon
     const rows = jobId !== null
       ? await executeQuery(
           connection,
-          `SELECT ${ATTACHMENT_COLUMNS} FROM Attachments WHERE JobID=@JobID ORDER BY UploadedAt DESC`,
+          `SELECT ${ATTACHMENT_COLUMNS} FROM Attachments WHERE JobID=@JobID AND ArchivedAt IS NULL ORDER BY UploadedAt DESC`,
           [{ name: "JobID", type: TYPES.Int, value: jobId }],
         )
       : await executeQuery(
           connection,
-          `SELECT ${ATTACHMENT_COLUMNS} FROM Attachments WHERE WorkRequestID=@WorkRequestID ORDER BY UploadedAt DESC`,
+          `SELECT ${ATTACHMENT_COLUMNS} FROM Attachments WHERE WorkRequestID=@WorkRequestID AND ArchivedAt IS NULL ORDER BY UploadedAt DESC`,
           [{ name: "WorkRequestID", type: TYPES.Int, value: workRequestId }],
         );
 
@@ -527,12 +527,14 @@ async function listParentAttachments(
 }
 
 // ── POST /api/deleteAttachment ──────────────────────────────────────────────
-// Body: { AttachmentID }. Deletes the local blob + the Attachments row, for its
-// uploader or an admin, and only while no quote, PO or invoice links it (D5):
-// a linked file answers 422 naming the records. (The link rows would go with
-// it through the cascading FKs of migrations 010 and 134.) Legacy archived rows
-// (MyBuildingsConfirmedAt set by the removed cleanup timer) keep no local blob,
-// so the storage delete is skipped.
+// Body: { AttachmentID, restore? }. Removes a file from its job or work request, for its
+// uploader or an admin, and only while no quote, PO or invoice links it (D5): a linked file
+// answers 422 naming the records. Nothing is destroyed (database-safety rule 1): the row is
+// archived (ArchivedAt / ArchivedBy, migration 135), the blob stays in storage, and the
+// removal is ledgered as attachment.archive on the job, or on the work request when the
+// file has no job. Lists, packets and counts leave archived rows out. `restore: true`
+// puts it back (same gate; ledgered as attachment.restore). The route keeps its old name
+// so the roles that may call it do not change.
 
 async function handleDeleteAttachment(
   request: HttpRequest,
@@ -569,7 +571,7 @@ async function handleDeleteAttachment(
     // strings dominate), so we don't gate on it.
     const rows = await executeQuery(
       connection,
-      `SELECT a.BlobName, a.MyBuildingsConfirmedAt, a.UploadedBy, a.OriginalName,
+      `SELECT a.BlobName, a.UploadedBy, a.OriginalName, a.ArchivedAt,
               a.JobID, a.WorkRequestID,
               j.CreatedBy AS JobCreatedBy
          FROM Attachments a
@@ -581,49 +583,45 @@ async function handleDeleteAttachment(
       return { status: 404, jsonBody: { error: "Attachment not found" } };
     }
     const blobName = rows[0].BlobName as string;
-    const archived = rows[0].MyBuildingsConfirmedAt != null;
+    const wasArchived = rows[0].ArchivedAt != null;
+    const restore = body?.restore === true;
     const uploadedBy = rows[0].UploadedBy as string | null;
     const jobId = typeof rows[0].JobID === "number" ? (rows[0].JobID as number) : null;
+    const workRequestId = typeof rows[0].WorkRequestID === "number" ? (rows[0].WorkRequestID as number) : null;
     const fileName = typeof rows[0].OriginalName === "string" ? (rows[0].OriginalName as string) : null;
 
     const callerRoles = await rolesForRequest(request);
     const isAdmin = callerRoles.includes(AppRole.ADMIN);
     const isOwner = uploadedBy != null && uploadedBy === callerOid;
     if (!isAdmin && !isOwner) {
-      return forbiddenResponse("Only the uploader or an admin can delete this attachment.");
+      return forbiddenResponse("Only the uploader or an admin can remove this attachment.");
     }
 
-    // A file that backs a quote, PO or invoice is relied on (D5): the delete
-    // below would take its blob and, through the cascades, every link to it.
+    // A file that backs a quote, PO or invoice is relied on (D5): it stays with them.
     const links = await moneyLinksOf(connection, attachmentId);
     if (links.length > 0) {
       return { status: 422, jsonBody: { error: linkedFileRefusal(links) } };
     }
-    // A lease document is archived, never deleted (D4, DL-19): the cascade
-    // would also drop its TenancyAttachments link with no record kept.
+    // A lease document has its own archive and ledger code (D4, DL-19).
     const tenancy = await tenancyOfDocument(connection, attachmentId);
     if (tenancy) {
       return { status: 422, jsonBody: { error: leaseDocumentRefusal(tenancy) } };
     }
-    // The file a decision request is about stays with it (jobs plan A1): the
-    // decision keeps pointing at it, and the foreign key would refuse the delete.
+    // The file a decision request is about stays with it (jobs plan A1).
     if ((await requestsAboutAttachment(connection, attachmentId)).length > 0) {
       return { status: 422, jsonBody: { error: DECISION_FILE_REFUSAL } };
     }
 
-    // Only a file uploaded to this row is the row's to delete. A claimed email
-    // attachment belongs to its email and an inspection photo to its
-    // inspection; both keep their blob, as does any name that is not minted.
-    const ownsBlob = isBlobName(blobName, ATTACHMENT_SHAPE);
-    if (!archived && !ownsBlob) {
-      context.log(`deleteAttachment: row ${attachmentId} removed; its blob is not this row's to delete`);
+    // Already in the state asked for: nothing to write, nothing to ledger.
+    if (wasArchived !== restore) {
+      return { status: 200, jsonBody: restore ? { restored: attachmentId } : { archived: attachmentId } };
     }
 
     const actor = await resolveLedgerActor(request, connection);
     if (!actor) return unauthorizedResponse();
 
-    // Row first, in one transaction: a file linked to an asset is refused (the FK cascade
-    // would silently drop the link), and the range lock stops a link landing mid-delete.
+    // One transaction: a file linked to an asset is refused (the link would point at a hidden file),
+    // the range lock stops a link landing mid-archive, and the ledger row commits with the change.
     await beginTransaction(connection);
     try {
       const assetLinks = await executeQuery(
@@ -633,23 +631,25 @@ async function handleDeleteAttachment(
       );
       if (assetLinks.length > 0) {
         await rollbackTransaction(connection).catch(() => {});
-        return { status: 409, jsonBody: { error: "This file is attached to an asset. Detach it from the asset before deleting it." } };
+        return { status: 409, jsonBody: { error: "This file is attached to an asset. Detach it from the asset before removing it." } };
       }
       await executeQuery(
         connection,
-        "DELETE FROM Attachments WHERE Id = @Id",
-        [{ name: "Id", type: TYPES.Int, value: attachmentId }],
+        restore
+          ? "UPDATE Attachments SET ArchivedAt = NULL, ArchivedBy = NULL WHERE Id = @Id AND ArchivedAt IS NOT NULL"
+          : "UPDATE Attachments SET ArchivedAt = SYSUTCDATETIME(), ArchivedBy = @By WHERE Id = @Id AND ArchivedAt IS NULL",
+        [
+          { name: "Id", type: TYPES.Int, value: attachmentId },
+          ...(restore ? [] : [{ name: "By", type: TYPES.NVarChar, value: identity.name }]),
+        ],
       );
+      const snapshot = { attachmentId, blobName, fileName: fileName ?? null };
+      const entry = { action: restore ? "attachment.restore" : "attachment.archive", actor } as const;
       if (jobId !== null) {
         const scope = await jobScope(connection, jobId);
-        await record(connection, {
-          action: "attachment.delete",
-          actor,
-          before: { attachmentId, blobName, fileName: fileName ?? null },
-          buildingId: scope.buildingId,
-          jobId: scope.jobId,
-          subject: { id: jobId, type: "job" },
-        });
+        await record(connection, { ...entry, [restore ? "after" : "before"]: snapshot, buildingId: scope.buildingId, jobId: scope.jobId, subject: { id: jobId, type: "job" } });
+      } else if (workRequestId !== null) {
+        await record(connection, { ...entry, [restore ? "after" : "before"]: snapshot, subject: { id: workRequestId, type: "work_request" } });
       }
       await commitTransaction(connection);
     } catch (err) {
@@ -657,15 +657,7 @@ async function handleDeleteAttachment(
       throw err;
     }
 
-    // Blob last, best-effort: an orphaned blob is harmless, a row pointing at a missing blob is not.
-    if (!archived && ownsBlob) {
-      try {
-        await deleteBlob(blobName);
-      } catch (err: any) {
-        context.warn(`deleteAttachment: blob delete failed for ${blobName}: ${err?.message}`);
-      }
-    }
-    return { status: 200, jsonBody: { deleted: attachmentId } };
+    return { status: 200, jsonBody: restore ? { restored: attachmentId } : { archived: attachmentId } };
   } catch (error: any) {
     context.error("deleteAttachment failed:", error.message);
     return errorResponse("Delete failed", error.message);

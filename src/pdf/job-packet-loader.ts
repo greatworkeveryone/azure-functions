@@ -196,6 +196,7 @@ async function loadJobAttachments(
     `SELECT a.OriginalName, a.ContentType, a.BlobName
        FROM Attachments a
       WHERE a.JobID = @JobID
+        AND a.ArchivedAt IS NULL
         AND a.MyBuildingsConfirmedAt IS NULL
         AND (
           NOT EXISTS (

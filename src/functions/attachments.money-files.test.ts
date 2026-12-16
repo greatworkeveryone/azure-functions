@@ -107,11 +107,12 @@ describe("deleteAttachment", () => {
     expect(ran(/DELETE FROM Attachments/)).toBe(false);
   });
 
-  it("still deletes a file nothing links, for its uploader", async () => {
+  it("still removes a file nothing links, for its uploader: archived, the file kept", async () => {
     const res = await handler("deleteAttachment")(post({ AttachmentID: 7 }), ctx);
     expect(res.status).toBe(200);
-    expect(blob.deleteBlob).toHaveBeenCalledWith("attachments/jobs/42/3f2b6c1e-8a4d-4f7e-9b21-6c0d5e7a9f10.pdf");
-    expect(ran(/DELETE FROM Attachments WHERE Id = @Id/)).toBe(true);
+    expect(blob.deleteBlob).not.toHaveBeenCalled();
+    expect(ran(/UPDATE Attachments SET ArchivedAt = SYSUTCDATETIME\(\)/)).toBe(true);
+    expect(ran(/DELETE FROM Attachments/)).toBe(false);
   });
 });
 
