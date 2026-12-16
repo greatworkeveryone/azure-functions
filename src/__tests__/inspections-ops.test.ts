@@ -989,8 +989,9 @@ describe("getInspections parameter usage (F10)", () => {
     for (const call of db.executeQuery.mock.calls as SqlCall[]) {
       const [, sql, params] = call;
       expect(sql).not.toContain("@I0");
-      // The only parameter is the server's Show test data flag on the list itself (D9).
-      expect(params.filter((p) => p.name !== "ShowTest")).toEqual([]);
+      // The only parameters are fixed flags on the list itself: Show test data (D9)
+      // and the archived-only filter. Neither grows with the number of inspections.
+      expect(params.filter((p) => p.name !== "ShowTest" && p.name !== "OnlyArchived")).toEqual([]);
     }
   });
 });
