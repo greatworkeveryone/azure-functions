@@ -11,6 +11,7 @@
 
 import type { HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import type { Connection } from "tedious";
+import { ACTION_ROLES } from "../action-roles";
 import { errorResponse, extractToken, rolesForRequest, unauthorizedResponse, verifiedIdentityFromRequest } from "../auth";
 import { beginTransaction, closeConnection, commitTransaction, createRequestConnection, rollbackTransaction } from "../db";
 import { LedgerValidationError } from "../ledger";
@@ -21,7 +22,8 @@ import { ProposalError } from "./proposalErrors";
 import type { Person } from "./propose";
 import { errorMessage } from "../errorMessage";
 
-export const PROPOSER_ROLES: readonly string[] = ["accounts_manager", "facilities_manager", "cfo", "director"];
+/** Who may ask for a record to be entered in MYOB: the shared role table's proposeToMyob, read literally. */
+export const PROPOSER_ROLES: readonly string[] = ACTION_ROLES.proposeToMyob.gate;
 
 export const canPropose = (roles: readonly string[]) => roles.some((role) => PROPOSER_ROLES.includes(role));
 

@@ -3,10 +3,11 @@ import { TYPES } from "tedious";
 import { closeConnection, createServiceRequestConnection, executeQuery, type SqlParam, type SqlRow } from "./db";
 import { Sentry } from "./sentry";
 import { errorMessage } from "./errorMessage";
+import { isIdle } from "./timerIdle";
 
 // Timers fail loudly (DL-12). Every app.timer registration hands its handler
-// to runTimer, which writes a dbo.TimerRuns row (migration 128), and when the
-// body throws: logs, tells Sentry, marks the row 'error' and rethrows, so
+// to runTimer, which writes one dbo.TimerRuns row at the end of the run (migration 128), and when the
+// body throws: logs, tells Sentry, writes the row as 'error' and rethrows, so
 // Azure records a failed invocation. It never swallows. Recording is
 // best-effort: a run that can't be recorded still runs, and still fails.
 // /api/health?deep=true reads the last row per timer.
@@ -57,32 +58,21 @@ async function write(sql: string, params: SqlParam[], context: InvocationContext
   }
 }
 
-async function finish(
+/** One INSERT at the end of the run: one connection, one row, however the run went. */
+async function record(
   context: InvocationContext,
-  run: { id: number | null; name: string; startedAt: Date },
+  run: { name: string; startedAt: Date },
   outcome: "error" | "ok",
   error: string | null,
   counts: TimerCounts | null,
 ): Promise<void> {
-  const params: SqlParam[] = [
-    { name: "Outcome", type: TYPES.NVarChar, value: outcome },
-    { name: "Error", type: TYPES.NVarChar, value: error === null ? null : error.slice(0, ERROR_MAX) },
-    { name: "Counts", type: TYPES.NVarChar, value: counts === null ? null : JSON.stringify(counts).slice(0, ERROR_MAX) },
-  ];
-  if (run.id !== null) {
-    await write(
-      `UPDATE dbo.TimerRuns SET FinishedAt = SYSUTCDATETIME(), Outcome = @Outcome, Error = @Error, Counts = @Counts
-        WHERE TimerRunId = @Id`,
-      [...params, { name: "Id", type: TYPES.Int, value: run.id }],
-      context,
-    );
-    return;
-  }
   await write(
     `INSERT INTO dbo.TimerRuns (Name, StartedAt, FinishedAt, Outcome, Error, Counts)
      VALUES (@Name, @StartedAt, SYSUTCDATETIME(), @Outcome, @Error, @Counts)`,
     [
-      ...params,
+      { name: "Outcome", type: TYPES.NVarChar, value: outcome },
+      { name: "Error", type: TYPES.NVarChar, value: error === null ? null : error.slice(0, ERROR_MAX) },
+      { name: "Counts", type: TYPES.NVarChar, value: counts === null ? null : JSON.stringify(counts).slice(0, ERROR_MAX) },
       { name: "Name", type: TYPES.NVarChar, value: run.name },
       { name: "StartedAt", type: TYPES.DateTime2, value: run.startedAt },
     ],
@@ -91,18 +81,12 @@ async function finish(
 }
 
 /** Wraps a timer handler: `handler: runTimer("myTimer", myTimer)`. A body may
- *  return counts ({ scanned, deleted, … }); they are stored as JSON. */
+ *  return counts ({ scanned, deleted, … }); they are stored as JSON. A body that
+ *  returns IDLE (switched off, nothing to look at) writes no row; a failure
+ *  always writes one. */
 export function runTimer(name: TimerName, body: TimerBody) {
   return async (timer: Timer, context: InvocationContext): Promise<void> => {
-    const startedAt = new Date();
-    const started = await write(
-      `INSERT INTO dbo.TimerRuns (Name, StartedAt, Outcome)
-       OUTPUT INSERTED.TimerRunId
-       VALUES (@Name, SYSUTCDATETIME(), 'running')`,
-      [{ name: "Name", type: TYPES.NVarChar, value: name }],
-      context,
-    );
-    const run = { id: (started?.[0]?.TimerRunId as number | undefined) ?? null, name, startedAt };
+    const run = { name, startedAt: new Date() };
 
     let counts: TimerCounts | void;
     try {
@@ -110,10 +94,11 @@ export function runTimer(name: TimerName, body: TimerBody) {
     } catch (err) {
       context.error(`${name} failed: ${message(err)}`);
       Sentry.captureException(err, { tags: { timer: name } });
-      await finish(context, run, "error", message(err), null);
+      await record(context, run, "error", message(err), null);
       await Sentry.flush(2000);
       throw err;
     }
-    await finish(context, run, "ok", null, counts ?? null);
+    if (isIdle(counts)) return;
+    await record(context, run, "ok", null, counts ?? null);
   };
 }

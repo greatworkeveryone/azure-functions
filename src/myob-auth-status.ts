@@ -26,7 +26,7 @@ async function openDbConnection(sqlToken: string | null): Promise<Connection> {
   return sqlToken ? createRequestConnection(sqlToken) : createServiceRequestConnection();
 }
 
-function relinkReason(row: { TokenCiphertext: string | null; TokenKeyVersion: number | null }): string | null {
+export function relinkReason(row: { TokenCiphertext: string | null; TokenKeyVersion: number | null }): string | null {
   if (!row.TokenCiphertext || row.TokenKeyVersion == null) return "the stored link predates token encryption";
   if (!process.env.MYOB_TOKEN_KEY?.trim()) return "MYOB_TOKEN_KEY is not configured";
   try {

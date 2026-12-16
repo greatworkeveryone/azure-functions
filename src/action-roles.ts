@@ -105,8 +105,8 @@ export const ACTION_ROLES = {
   approveProcedures: {
     gate: [A.DIRECTOR, A.CFO, A.FACILITIES_APPROVAL, A.ACCOUNTS_APPROVAL],
     refused: [A.ADMIN],
-    routes: ["publishProcedure"],
-    why: "Publish a procedure, which stamps the approval onto that version. The handler checks each procedure’s team/executive endorsement policy; admin alone is refused.",
+    routes: ["publishProcedure", "archiveProcedure", "restoreProcedure"],
+    why: "Publish a procedure, which stamps the approval onto that version, and take one out of the library or bring it back (archive and restore keep every version). The handlers check each procedure’s team/executive endorsement policy; admin alone is refused.",
   },
   // Package 117 (attributed approval) adds the attributed roles to this gate and
   // lists them as `conditional`, so they pass the gate without being offered the
@@ -399,6 +399,12 @@ export const ACTION_ROLES = {
     routes: ["setMyobControl", "acceptMyobBaseline", "runMyobLabProbe", "recordMyobLabResult"],
     why: "The CFO's MYOB switches and resuming the pause, accepting MYOB's record as the baseline (SPR-M4), and the MYOB lab's probes and results (plan M5) (isMyobController: the cfo role, literally).",
   },
+  proposeToMyob: {
+    gate: [A.ACCOUNTS_APPROVAL, A.FACILITIES_APPROVAL, A.CFO, A.DIRECTOR],
+    match: "exact",
+    routes: ["proposeToMyob", "previewMyobProposal"],
+    why: "Ask for a purchase order or quote to be entered in MYOB: accounts managers, facilities managers, the CFO and directors, read literally (admin is never one on its own, decision 4). Sending it stays the CFO's (myobController).",
+  },
   pauseMyob: {
     gate: [A.CFO, A.DIRECTOR, A.ADMIN],
     match: "exact",
@@ -424,8 +430,8 @@ export const ACTION_ROLES = {
   },
   viewEmailRouting: {
     gate: [A.FACILITIES, A.FACILITIES_APPROVAL, A.ACCOUNTS, A.ACCOUNTS_APPROVAL],
-    routes: ["getEmailRouting", "getEmailScreenings"],
-    why: "See, on each Incoming email, which mailbox it came from, who has it and why, and the send it replies to. Same people as read Incoming itself (getEmails). Also reads each email's screening result (getEmailScreenings, U4).",
+    routes: ["getEmailRouting", "getEmailScreenings", "getWorkRequestCount"],
+    why: "See, on each Incoming email, which mailbox it came from, who has it and why, and the send it replies to. Same people as read Incoming itself (getEmails). Also reads each email's screening result (getEmailScreenings, U4), and the work request count the Overview shows (getWorkRequestCount: the same people as read the Job Intake list).",
   },
   triageIncomingEmail: {
     gate: [A.FACILITIES_APPROVAL, A.ACCOUNTS_APPROVAL],

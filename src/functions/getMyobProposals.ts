@@ -1,5 +1,6 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { canPropose, forbidden, withCaller } from "../myob/proposalHttp";
+import { readMyobStatus } from "../serviceStatus";
 import { openProposals, proposalsForSubject } from "../myob/proposalsStore";
 import { proposalView } from "../myob/proposalView";
 
@@ -20,7 +21,9 @@ export async function getMyobProposals(request: HttpRequest, context: Invocation
     else if ((subjectType === "purchase_order" || subjectType === "quote") && Number.isInteger(subjectId) && subjectId > 0) {
       proposals = await proposalsForSubject(connection, subjectType, subjectId);
     } else return { jsonBody: { error: "Ask for a record (subjectType and subjectId) or queue=open" }, status: 400 };
-    return { jsonBody: { canPropose: canPropose(roles), canSend: isController, proposals: proposals.map(proposalView) }, status: 200 };
+    // Whether a send could leave today, from the same rules the send is held to (serviceStatus.ts).
+    const { myobWritesEnabled } = await readMyobStatus(connection);
+    return { jsonBody: { canPropose: canPropose(roles), canSend: isController, proposals: proposals.map(proposalView), writesEnabled: myobWritesEnabled }, status: 200 };
   });
 }
 

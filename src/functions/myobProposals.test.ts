@@ -26,6 +26,7 @@ jest.mock("../myob/draft", () => ({ buildDraft: jest.fn() }));
 jest.mock("../myob/propose", () => ({ propose: jest.fn() }));
 jest.mock("../myob/send", () => ({ approveAndSend: jest.fn() }));
 jest.mock("../myob/withdraw", () => ({ withdrawProposal: jest.fn() }));
+jest.mock("../serviceStatus", () => ({ readMyobStatus: jest.fn().mockResolvedValue({ myobConnected: true, myobPaused: false, myobWritesEnabled: false }) }));
 jest.mock("../myob/proposalsStore", () => ({ getProposal: jest.fn(), openProposals: jest.fn(), proposalsForSubject: jest.fn() }));
 
 import type { HttpRequest, InvocationContext } from "@azure/functions";
@@ -152,7 +153,10 @@ describe("withdrawMyobProposal and getMyobProposals", () => {
   it("lists a record's proposals or the open queue, with the caller's powers", async () => {
     as("accounts_manager");
     const res = await getMyobProposals(get("subjectType=purchase_order&subjectId=9"), ctx);
-    expect(res).toMatchObject({ jsonBody: { canPropose: true, canSend: false, proposals: [] }, status: 200 });
+    expect(res).toMatchObject({ jsonBody: { canPropose: true, canSend: false, proposals: [], writesEnabled: false }, status: 200 });
+    const { readMyobStatus } = require("../serviceStatus") as { readMyobStatus: jest.Mock };
+    readMyobStatus.mockResolvedValueOnce({ myobConnected: true, myobPaused: false, myobWritesEnabled: true });
+    expect((await getMyobProposals(get("subjectType=quote&subjectId=3"), ctx)).jsonBody).toMatchObject({ writesEnabled: true });
     as("cfo");
     expect((await getMyobProposals(get("queue=open"), ctx)).jsonBody).toMatchObject({ canSend: true });
     expect((await getMyobProposals(get(""), ctx)).status).toBe(400);

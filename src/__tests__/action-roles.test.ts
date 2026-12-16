@@ -12,7 +12,7 @@ import { AppRole } from "../auth";
 export {};
 
 const EXPORT = join(__dirname, "..", "..", "exports", "action-roles.json");
-const PINNED_SHA256 = "9d31f647e0e09db0d055bf89d62d1d7ab5caf567a324cb429ae013cbf7272976";
+const PINNED_SHA256 = "af425cc931272fbf7d411cfadb6bcf125232be88010f070171ee5137f54ff48f";
 const entries = Object.entries(ACTION_ROLES) as [string, ActionRoles][];
 
 describe("the export", () => {
@@ -179,5 +179,20 @@ describe("job-action handlers read their gate from the table", () => {
       if (gate && !gate[1].startsWith("ACTION_ROLES.") && !NOT_JOB_ACTIONS.has(match[1])) own.push(`${match[1]}: ${gate[1]}`);
     });
     expect(own).toEqual([]);
+  });
+});
+
+describe("proposeToMyob", () => {
+  it("holds exactly the roles the MYOB proposal handlers have always allowed, read literally", () => {
+    expect([...ACTION_ROLES.proposeToMyob.gate].sort()).toEqual(["accounts_manager", "cfo", "director", "facilities_manager"]);
+    expect(ACTION_ROLES.proposeToMyob.match).toBe("exact");
+    expect(exportActionRoles().proposeToMyob).toEqual(["accounts_manager", "cfo", "director", "facilities_manager"]);
+  });
+
+  it("is the list the handlers use", () => {
+    const { PROPOSER_ROLES, canPropose } = require("../myob/proposalHttp") as typeof import("../myob/proposalHttp");
+    expect(PROPOSER_ROLES).toBe(ACTION_ROLES.proposeToMyob.gate);
+    expect(canPropose(["admin"])).toBe(false);
+    expect(canPropose(["cfo"])).toBe(true);
   });
 });
