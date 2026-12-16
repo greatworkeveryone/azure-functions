@@ -43,7 +43,7 @@ describe("commsSendTimer", () => {
   });
 
   it("does nothing, and touches neither the database nor Graph, unless it is switched on", async () => {
-    expect(await run({} as Timer, ctx)).toBeUndefined();
+    expect(await run({} as Timer, ctx)).toEqual({ idle: true });
     expect(db.createServiceRequestConnection).not.toHaveBeenCalled();
     expect(runCommsQueue).not.toHaveBeenCalled();
     expect(graph.createGraphSender).not.toHaveBeenCalled();

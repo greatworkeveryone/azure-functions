@@ -16,6 +16,7 @@ jest.mock("../sentry", () => ({
 }));
 
 import { runTimer, TIMER_NAMES } from "../timerRuns";
+import { IDLE } from "../timerIdle";
 
 const db = jest.requireMock("../db") as Record<"closeConnection" | "createServiceRequestConnection" | "executeQuery", jest.Mock>;
 const { Sentry } = jest.requireMock("../sentry") as { Sentry: { captureException: jest.Mock; flush: jest.Mock } };
@@ -33,13 +34,11 @@ const writes = () =>
 beforeEach(() => {
   jest.clearAllMocks();
   db.createServiceRequestConnection.mockResolvedValue({});
-  db.executeQuery.mockImplementation(async (_c: unknown, sql: string) =>
-    /INSERT INTO dbo\.TimerRuns/.test(sql) ? [{ TimerRunId: 41 }] : [],
-  );
+  db.executeQuery.mockResolvedValue([]);
 });
 
 describe("runTimer", () => {
-  it("records Outcome 'error' with the message, tells Sentry, and rethrows", async () => {
+  it("records Outcome 'error' with the message, tells Sentry, and rethrows, in one connection and one INSERT", async () => {
     const boom = new Error("Invalid object name 'dbo.GraphSubscriptions'.");
     const run = runTimer("renewGraphSubscription", async () => {
       throw boom;
@@ -47,20 +46,38 @@ describe("runTimer", () => {
 
     await expect(run(timer, ctx)).rejects.toBe(boom);
 
-    const [start, finish] = writes();
-    expect(start.sql).toMatch(/INSERT INTO dbo\.TimerRuns[\s\S]*'running'/);
-    expect(start.params.Name).toBe("renewGraphSubscription");
-    expect(finish.sql).toMatch(/UPDATE dbo\.TimerRuns SET[\s\S]*WHERE TimerRunId = @Id/);
-    expect(finish.params).toMatchObject({ Error: boom.message, Id: 41, Outcome: "error" });
+    expect(db.createServiceRequestConnection).toHaveBeenCalledTimes(1);
+    expect(writes()).toHaveLength(1);
+    const [row] = writes();
+    expect(row.sql).toMatch(/INSERT INTO dbo\.TimerRuns \(Name, StartedAt, FinishedAt, Outcome, Error, Counts\)/);
+    expect(row.sql).not.toMatch(/UPDATE|running/);
+    expect(row.params).toMatchObject({ Error: boom.message, Name: "renewGraphSubscription", Outcome: "error" });
     expect(ctx.error).toHaveBeenCalledWith(expect.stringContaining("renewGraphSubscription failed"));
     expect(Sentry.captureException).toHaveBeenCalledWith(boom, { tags: { timer: "renewGraphSubscription" } });
     expect(Sentry.flush).toHaveBeenCalled();
   });
 
-  it("records Outcome 'ok' with the counts the body returns", async () => {
+  it("records Outcome 'ok' with the counts the body returns, in one connection and one INSERT", async () => {
     await runTimer("escalationSweepTimer", async () => ({ raised: 2, scanned: 2, skipped: 0 }))(timer, ctx);
-    const finish = writes()[1];
-    expect(finish.params).toMatchObject({ Counts: '{"raised":2,"scanned":2,"skipped":0}', Error: null, Outcome: "ok" });
+    expect(db.createServiceRequestConnection).toHaveBeenCalledTimes(1);
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0].params).toMatchObject({ Counts: '{"raised":2,"scanned":2,"skipped":0}', Error: null, Outcome: "ok" });
+  });
+
+  it("writes no row, and opens no connection, for a run that did nothing", async () => {
+    await runTimer("commsSendTimer", async () => IDLE)(timer, ctx);
+    expect(db.createServiceRequestConnection).not.toHaveBeenCalled();
+    expect(writes()).toHaveLength(0);
+  });
+
+  it("still writes a row when a body that would have been idle throws", async () => {
+    await expect(
+      runTimer("commsSendTimer", async () => {
+        throw new Error("boom");
+      })(timer, ctx),
+    ).rejects.toThrow("boom");
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0].params).toMatchObject({ Outcome: "error" });
   });
 
   it("still runs the timer, and still fails it, when the run can't be recorded", async () => {
@@ -71,12 +88,9 @@ describe("runTimer", () => {
     expect(ctx.warn).toHaveBeenCalledWith(expect.stringContaining("could not record"));
   });
 
-  it("writes a whole row at the end when the start row never landed", async () => {
-    db.executeQuery.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue([]);
+  it("records a void run as ok with no counts", async () => {
     await runTimer("ledgerVerifyTimer", async () => undefined)(timer, ctx);
-    const finish = writes()[1];
-    expect(finish.sql).toMatch(/INSERT INTO dbo\.TimerRuns \(Name, StartedAt, FinishedAt, Outcome, Error, Counts\)/);
-    expect(finish.params).toMatchObject({ Name: "ledgerVerifyTimer", Outcome: "ok" });
+    expect(writes()[0].params).toMatchObject({ Counts: null, Name: "ledgerVerifyTimer", Outcome: "ok" });
   });
 });
 

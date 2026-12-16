@@ -72,6 +72,19 @@ describe("health?deep=true", () => {
     expect(body.timers[0]).toMatchObject({ name: "escalationSweepTimer", stale: true });
   });
 
+  it("does not call commsSendTimer stale while the send queue is switched off, since an off run writes no row", async () => {
+    const old = [{ Error: null, FinishedAt: new Date("2020-01-01T00:00:05Z"), Name: "commsSendTimer", Outcome: "ok", StartedAt: new Date("2020-01-01T00:00:00Z") }];
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (/FROM STRING_SPLIT/.test(sql) ? old : [{ Ok: 1 }]));
+    delete process.env.COMMS_SEND_ENABLED;
+    delete process.env.COMMS_SEND_DRY_RUN;
+    let body = (await health(deep, ctx)).jsonBody as { ok: boolean; timers: { name: string; stale: boolean }[] };
+    expect(body.timers[0]).toMatchObject({ name: "commsSendTimer", stale: false });
+    process.env.COMMS_SEND_ENABLED = "true";
+    body = (await health(deep, ctx)).jsonBody as { ok: boolean; timers: { name: string; stale: boolean }[] };
+    expect(body.timers[0]).toMatchObject({ name: "commsSendTimer", stale: true });
+    delete process.env.COMMS_SEND_ENABLED;
+  });
+
   it("carries the switches and the staging guard, without secrets", async () => {
     process.env.AZURE_FUNCTIONS_ENVIRONMENT = "Staging";
     const body = (await health(deep, ctx)).jsonBody as { switches: { stagingGuardActive: boolean; environment: string } };

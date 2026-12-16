@@ -5,6 +5,7 @@ import { sqlQueueStore } from "../comms/queueStore";
 import { runCommsQueue } from "../comms/worker";
 import { closeConnection, createServiceRequestConnection } from "../db";
 import { Sentry } from "../sentry";
+import { IDLE } from "../timerIdle";
 import { runTimer, type TimerCounts } from "../timerRuns";
 import { errorMessage } from "../errorMessage";
 
@@ -18,13 +19,13 @@ import { errorMessage } from "../errorMessage";
 //                             nothing (wins over ENABLED); turning it off and ENABLED on sends them
 //   neither                   it does nothing and does not touch the database
 // Apply migration 108 first. Set DEV_EMAIL_OVERRIDE on staging: every recipient then goes to that one
-// address. A recipient tied to a test record never leaves. runTimer records each run in dbo.TimerRuns.
+// address. A recipient tied to a test record never leaves. runTimer records each run in dbo.TimerRuns; an off run writes no row.
 
 export async function commsSendTimer(_timer: Timer, context: InvocationContext): Promise<TimerCounts | void> {
   const mode = commsMode();
   if (mode === "off") {
     context.log("commsSendTimer: off. Set COMMS_SEND_DRY_RUN=true to see what it would send, then COMMS_SEND_ENABLED=true.");
-    return;
+    return IDLE;
   }
   let connection;
   try {
