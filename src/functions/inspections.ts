@@ -475,18 +475,21 @@ export async function getInspections(
   let connection;
   try {
     connection = await createRequestConnection(token);
+    // `?archived=true` lists only archived inspections (DL-11); the default list never shows them.
+    const onlyArchived = request.query.get("archived") === "true";
 
     const inspectionRows = await executeQuery(
       connection,
       `SELECT i.Id, i.BuildingId, b.BuildingName, i.Title, i.Status, i.Revision,
               i.CreatedAt, i.CreatedById, i.CreatedByName,
               i.LastModifiedAt, i.CompletedAt, i.CompletedById, i.CompletedByName,
-              i.MergedIntoId, i.IsTest, i.Reason, i.EventLabel, i.MajorEventId
+              i.MergedIntoId, i.IsTest, i.Reason, i.EventLabel, i.MajorEventId,
+              i.ArchivedAt, i.ArchivedById, i.ArchivedByName
        FROM dbo.Inspections i
        JOIN dbo.Buildings b ON b.BuildingID = i.BuildingId
-       WHERE (i.IsTest = 0 OR @ShowTest = 1) AND i.ArchivedAt IS NULL
+       WHERE (i.IsTest = 0 OR @ShowTest = 1) AND ((@OnlyArchived = 1 AND i.ArchivedAt IS NOT NULL) OR (@OnlyArchived = 0 AND i.ArchivedAt IS NULL))
        ORDER BY i.Id DESC`,
-      [await showTestParam(request)],
+      [await showTestParam(request), { name: "OnlyArchived", type: TYPES.Bit, value: onlyArchived ? 1 : 0 }],
     );
 
     // Pull structural counts for the list view. The aggregates GROUP BY
@@ -598,6 +601,10 @@ export async function getInspections(
           };
         }
         if (i.MergedIntoId) out.mergedIntoId = i.MergedIntoId as number;
+        if (i.ArchivedAt) {
+          out.archivedAt = toIso(i.ArchivedAt);
+          out.archivedBy = { id: (i.ArchivedById as string) ?? "", name: (i.ArchivedByName as string) ?? "" };
+        }
         if (i.IsTest === true || i.IsTest === 1) out.isTest = true;
         withReasonDetail(out, i);
         return out;
@@ -2148,6 +2155,98 @@ export async function deleteInspection(
   }
 }
 
+// ── POST /api/restoreInspection ──────────────────────────────────────────────
+// Body: { InspectionId: number }. Brings back an archived inspection (DL-11). Same gate as
+// deleteInspection (which archives): base editors only their own, admin / director /
+// facilities_approval any. Idempotent: an inspection that is not archived answers 200
+// { restored: false }. One merged away (Status 'merged' or MergedIntoId set) is refused, because
+// its levels now live in the merged inspection.
+
+export async function restoreInspection(
+  request: HttpRequest,
+  context: InvocationContext,
+): Promise<HttpResponseInit> {
+  const token = extractToken(request);
+  if (!token) return unauthorizedResponse();
+
+  const roleCheck = await requireRole(request, EDIT_INSPECTIONS_ROLES);
+  if (roleCheck) return roleCheck;
+
+  const identity = await verifiedIdentityFromRequest(request);
+  if (!identity) return unauthorizedResponse();
+  const rl = checkRateLimit(`restoreInspection:${identity.oid}`, INSPECTION_WRITE_LIMIT);
+  if (!rl.allowed) return tooManyRequests(rl.retryAfterMs);
+
+  let connection;
+  try {
+    const body = (await request.json().catch(() => null)) as { InspectionId?: unknown } | null;
+    const inspectionId = body?.InspectionId;
+    if (typeof inspectionId !== "number" || !Number.isInteger(inspectionId)) {
+      return { status: 400, jsonBody: { error: "InspectionId required" } };
+    }
+
+    connection = await createRequestConnection(token);
+    const actor = await resolveLedgerActor(request, connection);
+    if (!actor) return unauthorizedResponse();
+    const roles = await rolesForRequest(request);
+    const canRestoreAny =
+      roles.includes(AppRole.ADMIN) || roles.includes(AppRole.DIRECTOR) || roles.includes(AppRole.FACILITIES_APPROVAL);
+    const idParam = { name: "Id", type: TYPES.Int, value: inspectionId };
+
+    await beginTransaction(connection);
+    try {
+      const rows = await executeQuery(
+        connection,
+        `SELECT BuildingId, Status, Title, CreatedById, ArchivedAt, MergedIntoId
+           FROM dbo.Inspections WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id`,
+        [idParam],
+      );
+      const row = rows[0];
+      if (!row) {
+        await rollbackTransaction(connection).catch(() => {});
+        return { status: 404, jsonBody: { error: "Inspection not found" } };
+      }
+      if (!canRestoreAny && row.CreatedById !== identity.oid) {
+        await rollbackTransaction(connection).catch(() => {});
+        return forbiddenResponse("You can only restore inspections you created.");
+      }
+      if (!row.ArchivedAt) {
+        await rollbackTransaction(connection).catch(() => {});
+        return { status: 200, jsonBody: { restored: false } };
+      }
+      if (row.MergedIntoId || row.Status === "merged") {
+        await rollbackTransaction(connection).catch(() => {});
+        return { status: 409, jsonBody: { error: "This inspection was merged into another one, so it can't be brought back. Open the merged inspection instead." } };
+      }
+      await executeQuery(
+        connection,
+        `UPDATE dbo.Inspections
+            SET ArchivedAt = NULL, ArchivedById = NULL, ArchivedByName = NULL,
+                LastModifiedAt = SYSUTCDATETIME(), Revision = Revision + 1
+          WHERE Id = @Id AND ArchivedAt IS NOT NULL`,
+        [idParam],
+      );
+      await record(connection, {
+        action: "inspection.restore",
+        actor,
+        before: { archivedAt: row.ArchivedAt instanceof Date ? row.ArchivedAt.toISOString() : String(row.ArchivedAt), title: (row.Title as string | null) ?? null },
+        buildingId: (row.BuildingId as number | null) ?? null,
+        subject: { id: inspectionId, type: "inspection" },
+      });
+      await commitTransaction(connection);
+    } catch (err) {
+      await rollbackTransaction(connection).catch(() => {});
+      throw err;
+    }
+    return { status: 200, jsonBody: { restored: true } };
+  } catch (error: any) {
+    context.error("restoreInspection failed:", error.message);
+    return errorResponse("Failed to restore inspection", error.message);
+  } finally {
+    if (connection) closeConnection(connection);
+  }
+}
+
 // ── POST /api/mergeInspections ───────────────────────────────────────────────
 // Body: { SourceIds: number[], Title?: string }
 
@@ -2830,6 +2929,7 @@ app.http("applyInspectionOps",        { authLevel: "anonymous", handler: applyIn
 app.http("completeInspection",        { authLevel: "anonymous", handler: completeInspection,        methods: ["POST"] });
 app.http("revertInspection",          { authLevel: "anonymous", handler: revertInspection,          methods: ["POST"] });
 app.http("deleteInspection",          { authLevel: "anonymous", handler: deleteInspection,          methods: ["POST"] });
+app.http("restoreInspection",         { authLevel: "anonymous", handler: restoreInspection,         methods: ["POST"] });
 app.http("uploadInspectionAttachment",{ authLevel: "anonymous", handler: uploadInspectionAttachment,methods: ["POST"] });
 app.http("mergeInspections",          { authLevel: "anonymous", handler: mergeInspections,          methods: ["POST"] });
 app.http("raiseJobsFromInspection",   { authLevel: "anonymous", handler: raiseJobsFromInspection,   methods: ["POST"] });

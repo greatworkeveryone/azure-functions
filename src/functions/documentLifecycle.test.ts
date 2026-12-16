@@ -2,7 +2,7 @@ import { HttpRequest, type InvocationContext } from "@azure/functions";
 import { AppRole } from "../auth";
 import { executeQuery } from "../db";
 import { uploadBlob } from "../blob-storage";
-import { parseReason, replaceRegisterDocument, restoreRegisterDocument, withdrawRegisterDocument } from "./documentLifecycle";
+import { parseReason, replaceRegisterDocument, restoreRegisterDocument, undoRegisterDocumentReplacement, withdrawRegisterDocument } from "./documentLifecycle";
 
 jest.mock("@azure/functions", () => ({ ...jest.requireActual("@azure/functions"), app: { http: jest.fn() } }));
 let roles: string[] = [AppRole.FACILITIES];
@@ -172,5 +172,31 @@ describe("restore", () => {
     expect(sqls().some((s) => s.includes("ArchivedAt=NULL,ArchivedBy=NULL,ArchiveReason=NULL"))).toBe(true);
     row = { ...base, ArchivedAt: new Date(), SupersededAt: new Date() };
     expect((await restoreRegisterDocument(json({ documentId: 4, revision: 3 }), context)).status).toBe(409);
+  });
+});
+
+describe("undo replacement", () => {
+  it("is for admin and directors, clears the superseded marker, logs it and leaves the newer copy alone", async () => {
+    row = { ...base, SupersededAt: new Date(), SupersededByDocumentId: 9 };
+    expect((await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 3 }), context)).status).toBe(403);
+    roles = [AppRole.DIRECTOR];
+    const res = await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 3 }), context);
+    expect(res.status).toBe(200);
+    const update = sqls().filter((s) => s.includes("SupersededByDocumentId=NULL,SupersededAt=NULL"));
+    expect(update).toHaveLength(1);
+    expect(update[0]).toContain("Revision=Revision+1");
+    expect(sqls().some((s) => s.includes("ArchivedAt=SYSUTCDATETIME()"))).toBe(false);
+    const audit = query.mock.calls.find(([, sql]) => (sql as string).includes("INSERT dbo.RegisterDocumentAudit"));
+    expect(audit).toBeDefined();
+    expect(JSON.stringify(audit![2])).toContain("replacement_undone");
+  });
+
+  it("refuses a stale revision and a document that was never replaced", async () => {
+    roles = [AppRole.ADMIN];
+    row = { ...base, SupersededAt: new Date(), SupersededByDocumentId: 9 };
+    expect((await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 2 }), context)).status).toBe(409);
+    row = { ...base };
+    expect((await undoRegisterDocumentReplacement(json({ documentId: 4, revision: 3 }), context)).status).toBe(409);
+    expect(sqls().some((s) => s.includes("SupersededByDocumentId=NULL"))).toBe(false);
   });
 });
