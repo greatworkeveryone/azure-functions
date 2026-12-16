@@ -318,6 +318,41 @@ describe("getAttachments", () => {
   });
 });
 
+describe("getAttachments: includeArchived", () => {
+  const live = { Id: 1, BlobName: `attachments/jobs/12/${UUID}.pdf`, MyBuildingsConfirmedAt: null };
+  const gone = { Id: 2, BlobName: `attachments/jobs/12/${UUID}.png`, OriginalName: "plan.png", ArchivedAt: new Date("2026-12-10T01:00:00Z"), ArchivedBy: "Fay" };
+
+  it("without the flag asks for no archived rows and answers as before", async () => {
+    db.executeQuery.mockResolvedValueOnce([live]).mockResolvedValue([]);
+    const res = await getAttachments(get({ jobId: "12" }), ctx);
+    expect(res.jsonBody.archived).toBeUndefined();
+    expect(sqlCalls().some((q) => q.includes("ArchivedAt IS NOT NULL"))).toBe(false);
+    expect(Object.keys(res.jsonBody).sort()).toEqual(["attachments", "count"]);
+  });
+
+  it("with the flag adds the removed files, marked, with when and by whom, and no link", async () => {
+    db.executeQuery.mockResolvedValueOnce([live]).mockResolvedValueOnce([]).mockResolvedValueOnce([gone]);
+    const res = await getAttachments(get({ jobId: "12", includeArchived: "true" }), ctx);
+    expect(res.jsonBody.attachments).toHaveLength(1);
+    expect(res.jsonBody.archived).toEqual([expect.objectContaining({ Id: 2, Archived: true, ArchivedBy: "Fay", ArchivedAt: gone.ArchivedAt, sasUrl: null })]);
+    expect(res.jsonBody.archived[0].BlobName).toBeUndefined();
+  });
+
+  it("serves a work request the same way", async () => {
+    db.executeQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([gone]);
+    const res = await getAttachments(get({ workRequestId: "9", includeArchived: "true" }), ctx);
+    expect(res.jsonBody.archived).toHaveLength(1);
+    expect(sqlCalls()[1]).toContain("WorkRequestID=@WorkRequestID AND ArchivedAt IS NOT NULL");
+  });
+
+  it("keeps the list's role check: a refused caller gets nothing and nothing is read", async () => {
+    auth.requireRole.mockResolvedValueOnce({ status: 403, jsonBody: { error: "Forbidden" } });
+    const res = await getAttachments(get({ jobId: "12", includeArchived: "true" }), ctx);
+    expect(res.status).toBe(403);
+    expect(db.executeQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe("attachToQuote (SEC-23)", () => {
   it("stamps AttachedBy from the verified token and ignores the body", async () => {
     db.executeQuery.mockResolvedValueOnce([{ Linked: 1 }]); // the file is on the quote's job (J9)
