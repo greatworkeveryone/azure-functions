@@ -65,6 +65,7 @@ describe("key fetch failure is not a verdict on the token", () => {
     expect(res?.status).toBe(503);
     expect(res?.headers).toMatchObject({ "Retry-After": "1" });
     expect(await rolesForRequest(req(await mint()))).toEqual([]);
+    await expect(rolesForRequest(req(await mint()), { throwOnKeyFetch: true })).rejects.toBeInstanceOf(KeyFetchError);
   });
 
   it.each([

@@ -152,6 +152,11 @@ describe("pauseMyob", () => {
     auth.rolesForRequest.mockResolvedValue(["cfo"]);
   });
 
+  it("asks for a key-fetch failure to surface, so the CFO gets the retryable 503 and not a 403", async () => {
+    await pauseMyob(post({ note: "Stop", paused: true }), ctx);
+    expect(auth.rolesForRequest).toHaveBeenCalledWith(expect.anything(), { throwOnKeyFetch: true });
+  });
+
   it("403s everyone else pausing or resuming", async () => {
     auth.rolesForRequest.mockResolvedValue(["accounts_manager"]);
     expect((await pauseMyob(post({ note: "Stop", paused: true }), ctx)).status).toBe(403);

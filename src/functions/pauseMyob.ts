@@ -29,7 +29,8 @@ export async function pauseMyob(request: HttpRequest, context: InvocationContext
   // read nobody is let through, so the pause button stays refused until the lookup works.
   let roles: string[];
   try {
-    roles = await rolesForRequest(request).catch(() => rolesForRequest(request));
+    const read = () => rolesForRequest(request, { throwOnKeyFetch: true });
+    roles = await read().catch(read);
   } catch (error) {
     context.error("pauseMyob role lookup failed:", errorMessage(error));
     return {

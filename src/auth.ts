@@ -227,12 +227,12 @@ function lookupRolesForOid(oid: string): Promise<string[]> {
   return promise;
 }
 
-export async function rolesForRequest(request: HttpRequest): Promise<string[]> {
+export async function rolesForRequest(request: HttpRequest, options: { throwOnKeyFetch?: boolean } = {}): Promise<string[]> {
   try {
     return (await resolveCaller(request)).roles;
   } catch (err) {
     // Keys unreachable: no roles read, nobody let through (as before). requireRole and registerSelf answer 503 instead.
-    if (err instanceof KeyFetchError) return [];
+    if (err instanceof KeyFetchError && !options.throwOnKeyFetch) return [];
     throw err;
   }
 }
