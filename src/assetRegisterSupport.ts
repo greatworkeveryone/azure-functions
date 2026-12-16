@@ -35,7 +35,7 @@ export const ASSET_LIST_COLUMNS = `
   a.Responsibility, a.Status, a.Criticality,
   a.ServiceContractorId, c.ContractorName AS ServiceContractorName,
   a.Notes, a.Source, a.ExternalId, a.VerifiedAt, a.VerifiedBy,
-  a.CreatedAt, a.CreatedBy, a.UpdatedAt, a.UpdatedBy, a.ArchivedAt, a.ArchivedBy
+  a.CreatedAt, a.CreatedBy, a.UpdatedAt, a.UpdatedBy, a.ArchivedAt, a.ArchivedBy, a.Version
 `;
 
 export const ASSET_DETAIL_COLUMNS = `${ASSET_LIST_COLUMNS}, a.Specs`;

@@ -31,6 +31,10 @@ jest.mock("../db", () => {
   };
 });
 
+jest.mock("../ledger/actor", () => ({
+  resolveLedgerActor: jest.fn().mockResolvedValue({ kind: "user", name: "Connor", role: "facilities", userId: 7 }),
+}));
+
 import { archiveAsset } from "./archiveAsset";
 import { upsertAsset } from "./upsertAsset";
 import { verifyAsset } from "./verifyAsset";
@@ -62,8 +66,13 @@ function route(routes: Route[]): void {
 const queries = (match: RegExp): SqlCall[] =>
   (db.executeQuery.mock.calls as SqlCall[]).filter(([, sql]) => match.test(sql));
 const paramsOf = (call: SqlCall): Row => Object.fromEntries((call[2] ?? []).map((p) => [p.name, p.value]));
-const post = (value: unknown): HttpRequest =>
-  ({ json: async () => value, query: new URLSearchParams() }) as unknown as HttpRequest;
+const VERSION = "00000000000000aa";
+/** An edit by assetId carries the version it read; tests of other rules send the current one unless they say otherwise. */
+const post = (value: unknown): HttpRequest => {
+  const body = value as Record<string, unknown>;
+  const edit = body !== null && typeof body === "object" && "assetId" in body && !("rowVersion" in body);
+  return { json: async () => (edit ? { ...body, rowVersion: VERSION } : value), query: new URLSearchParams() } as unknown as HttpRequest;
+};
 const notJson = (): HttpRequest =>
   ({ json: async () => { throw new SyntaxError("Unexpected token"); }, query: new URLSearchParams() }) as unknown as HttpRequest;
 const errorOf = (response: { jsonBody?: unknown }): string => (response.jsonBody as { error: string }).error;
@@ -106,6 +115,7 @@ const asset = (overrides: Row = {}): Row => ({
   Status: "active",
   UpdatedAt: at("2026-10-02"),
   UpdatedBy: "Sam",
+  Version: Buffer.from(VERSION, "hex"),
   VerifiedAt: null,
   VerifiedBy: null,
   WarrantyExpiry: null,
@@ -499,6 +509,73 @@ describe("upsertAsset: update", () => {
     route(updating(asset(), [{ match: TYPE, rows: [type({ Active: false })] }]));
     const response = await upsertAsset(post({ assetId: 12, assetTypeId: 4, notes: "x" }), context);
     expect(response.status).toBe(200);
+  });
+});
+
+describe("upsertAsset: concurrent edits and history (DL-5)", () => {
+  const updating = (current: Row): Route[] => [{ match: ASSET_BY_ID, rows: inOrder(current, current) }];
+  const rawPost = (value: unknown): HttpRequest => ({ json: async () => value, query: new URLSearchParams() }) as unknown as HttpRequest;
+  const LEDGER = /INSERT INTO dbo\.DecisionLedger/;
+
+  it("refuses a stale edit with 409 ASSET_STALE, the current asset, and writes nothing", async () => {
+    route(updating(asset({ Version: Buffer.from("00000000000000bb", "hex"), SerialNumber: "SN-THEIRS" })));
+    const response = await upsertAsset(rawPost({ assetId: 12, notes: "mine", rowVersion: VERSION }), context);
+    expect(response.status).toBe(409);
+    const body = response.jsonBody as { asset: { rowVersion: string; serialNumber: string }; code: string };
+    expect(body.code).toBe("ASSET_STALE");
+    expect(body.asset).toMatchObject({ rowVersion: "00000000000000bb", serialNumber: "SN-THEIRS" });
+    expect(queries(UPDATE)).toHaveLength(0);
+    expect(queries(LEDGER)).toHaveLength(0);
+    expect(db.rollbackTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an edit that names no version, or a malformed one, before writing", async () => {
+    route(updating(asset()));
+    for (const body of [{ assetId: 12, notes: "x" }, { assetId: 12, notes: "x", rowVersion: "nope" }]) {
+      const response = await upsertAsset(rawPost(body), context);
+      expect(response.status).toBe(400);
+      expect((response.jsonBody as { code: string }).code).toBe("ASSET_VERSION_REQUIRED");
+    }
+    expect(queries(UPDATE)).toHaveLength(0);
+  });
+
+  it("reads the asset under an update lock, so the version it checks is the one it writes over", async () => {
+    route(updating(asset()));
+    await upsertAsset(post({ assetId: 12, notes: "x" }), context);
+    expect(queries(ASSET_BY_ID)[0][1]).toContain("WITH (UPDLOCK, ROWLOCK)");
+  });
+
+  it("ledgers asset.update with the values before and after, in the same transaction", async () => {
+    route(updating(asset({ SerialNumber: "SN-OLD" })));
+    await upsertAsset(post({ assetId: 12, serialNumber: "SN-NEW" }), context);
+    const [call] = queries(LEDGER);
+    const params = paramsOf(call);
+    expect(params).toMatchObject({ Action: "asset.update", SubjectId: "12", SubjectType: "asset", BuildingId: 1 });
+    expect(JSON.parse(String(params.Before))).toMatchObject({ assetId: 12, serialNumber: "SN-OLD" });
+    expect(JSON.parse(String(params.After)).assetId).toBe(12);
+    const order = (db.executeQuery.mock.calls as SqlCall[]).map(([, sql]) => sql);
+    expect(order.findIndex((sql) => UPDATE.test(sql))).toBeLessThan(order.findIndex((sql) => LEDGER.test(sql)));
+    expect(db.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls the edit back when the ledger row cannot be written", async () => {
+    route([...updating(asset()), { match: LEDGER, throws: new Error("ledger down") }]);
+    const response = await upsertAsset(post({ assetId: 12, notes: "x" }), context);
+    expect(response.status).toBe(500);
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+    expect(db.rollbackTransaction).toHaveBeenCalled();
+  });
+
+  it("does not ask an import that matches on source and external id for a version", async () => {
+    route([...updating(asset({ ExternalId: "X1", Source: "mybuildings" })), { match: BY_EXTERNAL, rows: [{ AssetId: 12 }] }]);
+    const response = await upsertAsset(rawPost({ externalId: "X1", notes: "from import", source: "mybuildings" }), context);
+    expect(response.status).toBe(200);
+  });
+
+  it("returns the version on every asset it sends", async () => {
+    route(updating(asset()));
+    const response = await upsertAsset(post({ assetId: 12, notes: "x" }), context);
+    expect((response.jsonBody as { asset: { rowVersion: string } }).asset.rowVersion).toBe(VERSION);
   });
 });
 

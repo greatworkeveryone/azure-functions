@@ -155,7 +155,11 @@ describe("migration 113: schema stays in step with the handlers", () => {
   });
 
   it("selects only columns that exist", () => {
-    const assets = columnsOf("Assets");
+    // Columns added after 113 come from their own additive migration (224: Assets.Version).
+    const later = readFileSync(join(ROOT, "migrations", "224_assets_version.sql"), "utf8");
+    const added = [...later.matchAll(/ALTER TABLE dbo\.Assets ADD (\w+)/g)].map((m) => m[1]);
+    expect(added).toEqual(["Version"]);
+    const assets = [...columnsOf("Assets"), ...added];
     for (const column of aliasedColumns(ASSET_DETAIL_COLUMNS, "a")) expect(assets).toContain(column);
     const locations = columnsOf("Locations");
     for (const column of aliasedColumns(LOCATION_COLUMNS, "l")) expect(locations).toContain(column);

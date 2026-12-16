@@ -166,6 +166,8 @@ export interface AssetTypeApi {
 }
 
 export interface AssetApi {
+  /** 16 hex characters (dbo.Assets.Version). An edit must send it back; a mismatch is a 409 (DL-5). */
+  rowVersion: string;
   archivedAt: string | null;
   archivedBy: string | null;
   assetId: number;
@@ -275,6 +277,8 @@ export interface AssetTypeInput {
 
 export interface AssetInput {
   assetId?: number;
+  /** The rowVersion the editor read; required to edit by assetId. */
+  rowVersion?: string;
   assetTag?: string | null;
   assetTypeId?: number | null;
   assetTypeNote?: string | null;
@@ -470,6 +474,7 @@ export function parseAssetInput(body: Body): Parsed<AssetInput> {
     notes: (b) => readText(b, "notes", 2000, true),
     parentAssetId: (b) => readId(b, "parentAssetId", true),
     responsibility: (b) => readEnum(b, "responsibility", ASSET_RESPONSIBILITIES, false),
+    rowVersion: (b) => readText(b, "rowVersion", 16, false),
     serialNumber: (b) => readText(b, "serialNumber", 100, true),
     serviceContractorId: (b) => readId(b, "serviceContractorId", true),
     source: (b) => readEnum(b, "source", ASSET_SOURCES, false),
@@ -706,6 +711,7 @@ export function assetRowToApi(row: SqlRow): AssetApi {
     notes: textOrNull(row.Notes),
     parentAssetId: numberOrNull(row.ParentAssetId),
     responsibility: row.Responsibility as AssetResponsibility,
+    rowVersion: Buffer.isBuffer(row.Version) ? row.Version.toString("hex") : "",
     serialNumber: textOrNull(row.SerialNumber),
     serviceContractorId: numberOrNull(row.ServiceContractorId),
     serviceContractorName: textOrNull(row.ServiceContractorName),

@@ -13,6 +13,10 @@
 //   - verification: `verified: true` stamps the caller; otherwise changing locationId,
 //     category, assetTypeId/assetTypeNote, make, model or serialNumber clears an
 //     existing stamp. Any other edit leaves it alone.
+//   - an edit by assetId must send the `rowVersion` it read (400 ASSET_VERSION_REQUIRED without one); the row is
+//     read under an update lock and a mismatch is 409 ASSET_STALE carrying the current asset (DL-5). Imports that
+//     match on source + externalId are not user edits and carry no version.
+//   - every edit is ledgered as asset.update with the asset before and after, in the same transaction.
 // Response: { asset, created } - asset is AssetApi including specs.
 
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
@@ -25,7 +29,9 @@ import {
   executeQuery,
   type SqlRow,
 } from "../db";
-import { errorResponse } from "../auth";
+import { errorResponse, unauthorizedResponse } from "../auth";
+import * as ledger from "../ledger";
+import { resolveLedgerActor } from "../ledger/actor";
 import {
   AssetApi,
   AssetInput,
@@ -84,6 +90,8 @@ const ASSET_UPDATE_COLUMNS = {
   Status: TYPES.NVarChar,
   WarrantyExpiry: TYPES.Date,
 };
+
+const rowVersionOf = (row: SqlRow): string => (Buffer.isBuffer(row.Version) ? row.Version.toString("hex") : "");
 
 const num = (value: unknown): number | null =>
   value === null || value === undefined ? null : Number(value);
@@ -304,10 +312,22 @@ async function updateAsset(
   return null;
 }
 
+const ROW_VERSION_RE = /^[0-9a-f]{16}$/;
+
+const staleAssetResponse = (current: SqlRow): HttpResponseInit => ({
+  jsonBody: {
+    asset: assetRowToApi(current),
+    code: "ASSET_STALE",
+    error: "Someone else changed this asset since you opened it. Reload to see their changes.",
+  },
+  status: 409,
+});
+
 async function applyUpsert(
   connection: Connection,
   input: AssetInput,
   caller: Caller,
+  actor: ledger.LedgerActor,
 ): Promise<TxResult<UpsertAssetResult>> {
   let current: SqlRow | null = null;
   let matchedByExternalId = false;
@@ -323,6 +343,16 @@ async function applyUpsert(
     if (current.ArchivedAt) return txFail(conflict("This asset is archived and can no longer be edited"));
     if (input.buildingId !== undefined && input.buildingId !== Number(current.BuildingId)) {
       return txFail(badRequest("An asset cannot move to a different building"));
+    }
+    // Rule 6: an edit carries the version it was read with; the last save no longer wins.
+    if (!matchedByExternalId) {
+      if (input.rowVersion === undefined || !ROW_VERSION_RE.test(input.rowVersion)) {
+        return txFail({
+          jsonBody: { code: "ASSET_VERSION_REQUIRED", error: "This edit does not say which version of the asset it started from. Reload and try again." },
+          status: 400,
+        });
+      }
+      if (rowVersionOf(current) !== input.rowVersion) return txFail(staleAssetResponse(current));
     }
     // A match on (source, externalId) already proves both are unchanged.
     if (!matchedByExternalId) {
@@ -356,6 +386,16 @@ async function applyUpsert(
   }
 
   const saved = await fetchAsset(connection, assetId);
+  if (current) {
+    await ledger.record(connection, {
+      action: "asset.update",
+      actor,
+      after: assetRowToApi(saved as SqlRow),
+      before: assetRowToApi(current),
+      buildingId: Number(current.BuildingId),
+      subject: { id: assetId, type: "asset" },
+    });
+  }
   return txOk({ asset: assetRowToApi(saved as SqlRow), created: current === null });
 }
 
@@ -377,7 +417,9 @@ export async function upsertAsset(
   try {
     connection = await createRequestConnection(auth.token);
     const conn = connection;
-    const outcome = await inTransaction(conn, () => applyUpsert(conn, parsed.value, auth.caller));
+    const actor = await resolveLedgerActor(request, conn);
+    if (!actor) return unauthorizedResponse();
+    const outcome = await inTransaction(conn, () => applyUpsert(conn, parsed.value, auth.caller, actor));
     if (!outcome.ok) return outcome.response;
     return { jsonBody: outcome.value, status: 200 };
   } catch (error) {

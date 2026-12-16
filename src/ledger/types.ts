@@ -13,6 +13,7 @@ export type LedgerTx = Connection;
 export type LedgerSubjectType =
   | "agreed_service"
   | "app_user"
+  | "asset"
   | "approval_limit"
   | "billing_hold"
   | "billing_run"
