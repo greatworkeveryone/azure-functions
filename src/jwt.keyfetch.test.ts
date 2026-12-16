@@ -46,7 +46,7 @@ afterAll(() => {
 describe("key fetch failure is not a verdict on the token", () => {
   it.each([
     ["a JWKS timeout", () => new errors.JWKSTimeout()],
-    ["a network error", () => new TypeError("fetch failed")],
+    ["a network error with a code", () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })],
     ["a non-200 from the key endpoint", () => new errors.JOSEError("Expected 200 OK from the JSON Web Key Set HTTP response")],
   ])("throws KeyFetchError on %s (strict) and still returns null from the plain verifier", async (_n, make) => {
     keyLookup = async () => {
@@ -74,6 +74,13 @@ describe("key fetch failure is not a verdict on the token", () => {
   ])("keeps %s a 401", async (_n, make) => {
     const res = await requireRole(req(await make()), [AppRole.ADMIN]);
     expect(res?.status).toBe(401);
+  });
+
+  it("keeps an unexpected error without a network code a 401", async () => {
+    keyLookup = async () => {
+      throw new TypeError("something else");
+    };
+    expect((await requireRole(req(await mint()), [AppRole.ADMIN]))?.status).toBe(401);
   });
 
   it("keeps an unknown key id a 401, so a forged token cannot cause a 503", async () => {

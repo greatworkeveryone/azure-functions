@@ -82,7 +82,9 @@ export class KeyFetchError extends Error {
 function isKeyFetchFailure(err: unknown): boolean {
   if (err instanceof joseErrors.JWKSTimeout) return true;
   if (err instanceof joseErrors.JOSEError) return err.constructor === joseErrors.JOSEError && /JSON Web Key Set/.test(err.message);
-  return true;
+  // A Node network error carries a string `code` (ECONNREFUSED, ENOTFOUND, ETIMEDOUT...), here or on its cause.
+  const code = (err as { code?: unknown } | null)?.code ?? (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return typeof code === "string";
 }
 
 /**
