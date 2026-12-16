@@ -28,7 +28,13 @@ import { errorResponse, extractToken, unauthorizedResponse, userInfoFromToken } 
 import { requireProcedureApprover, readCallerRoles } from "../procedureAccess";
 import { canEndorseProcedure } from "../procedureEndorsement";
 import { splitAudience } from "../procedureLibrary";
+import { parseDraftToken, procedureRowVerExists, rowVerHex } from "../procedureDraftToken";
 import { REVIEW_INTERVALS } from "../procedureLibrary";
+
+const DRAFT_CHANGED: HttpResponseInit = {
+  jsonBody: { code: "DRAFT_CHANGED", error: "The text changed since you read it. Reload to read the latest draft before approving it." },
+  status: 409,
+};
 
 const NO_DRAFT: HttpResponseInit = {
   jsonBody: { error: "No matching draft to publish: it was already published or replaced." },
@@ -50,6 +56,13 @@ export async function publishProcedure(request: HttpRequest, context: Invocation
     const slug = String(body?.slug ?? "").trim();
     const versionId = String(body?.versionId ?? "").trim();
     const months = Number(body?.reviewIntervalMonths ?? 12);
+
+    // Optional `draftToken`: the draft version token (getProcedures' rowVersion, or createdAt) the approver read.
+    // A draft saved since is refused with 409 DRAFT_CHANGED; without a token (an old client) publish works as before.
+    const draftToken = parseDraftToken(body?.draftToken);
+    if (draftToken.kind === "bad") {
+      return { status: 400, jsonBody: { error: "draftToken must be the version of the draft you read" } };
+    }
 
     if (!slug || !versionId) {
       return { status: 400, jsonBody: { error: "slug and versionId are required" } };
@@ -87,9 +100,10 @@ export async function publishProcedure(request: HttpRequest, context: Invocation
     }
 
     // Read and lock the draft first: nothing is archived unless it is still there.
+    const DRAFT_VER_COLUMN = (await procedureRowVerExists(connection)) ? ", RowVer" : "";
     const drafts = await executeQuery(
       connection,
-      `SELECT VersionId FROM dbo.ProcedureVersions WITH (UPDLOCK, ROWLOCK)
+      `SELECT VersionId, CreatedAt${DRAFT_VER_COLUMN} FROM dbo.ProcedureVersions WITH (UPDLOCK, ROWLOCK)
        WHERE Slug = @Slug AND VersionId = @VersionId AND Status = 'draft'`,
       key,
     );
@@ -97,6 +111,16 @@ export async function publishProcedure(request: HttpRequest, context: Invocation
       await rollbackTransaction(connection);
       inTransaction = false;
       return NO_DRAFT;
+    }
+    const read = drafts[0];
+    const changed =
+      draftToken.kind === "version"
+        ? rowVerHex(read.RowVer) !== draftToken.hex
+        : draftToken.kind === "time" && !(read.CreatedAt instanceof Date && Math.floor(read.CreatedAt.getTime() / 1000) === Math.floor(draftToken.at.getTime() / 1000));
+    if (changed) {
+      await rollbackTransaction(connection);
+      inTransaction = false;
+      return DRAFT_CHANGED;
     }
 
     // Retire the incumbent first: the one-published filtered index would

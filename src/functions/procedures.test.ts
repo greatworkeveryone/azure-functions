@@ -52,6 +52,7 @@ const db = require("../db") as {
 };
 const store = require("../escalation/store") as { listActiveUsers: jest.Mock };
 
+import { resetProcedureRowVerProbe } from "../procedureDraftToken";
 import { getProcedures } from "./getProcedures";
 import { publishProcedure } from "./publishProcedure";
 import { saveProcedureDraft } from "./saveProcedureDraft";
@@ -73,6 +74,7 @@ const validDraft = {
 };
 
 beforeEach(() => {
+  resetProcedureRowVerProbe();
   jest.clearAllMocks();
   auth.extractToken.mockReturnValue("mock-token");
   auth.requireRole.mockResolvedValue(null);
@@ -451,7 +453,7 @@ describe("saveProcedureDraft: only inside the editor's audience", () => {
     auth.rolesForRequest.mockResolvedValue(["facilities_manager"]);
     existing("facilities");
     await saveProcedureDraft(requestWithBody(validDraft), context);
-    const kinds = db.executeQuery.mock.calls.map((call) => (/SELECT Audience/.test(String(call[1])) ? "lookup" : "write"));
+    const kinds = db.executeQuery.mock.calls.filter((call) => !/COL_LENGTH/.test(String(call[1]))).map((call) => (/SELECT Audience/.test(String(call[1])) ? "lookup" : "write"));
     expect(kinds).toEqual(["lookup", "write"]);
   });
 });
@@ -586,5 +588,88 @@ describe("publishProcedure", () => {
     const lock = db.executeQuery.mock.calls.find((call) => /UPDLOCK, ROWLOCK/.test(String(call[1])))!;
     expect(String(lock[1])).toMatch(/Status = 'draft'/);
     expect(String(lock[1])).toMatch(/WHERE Slug = @Slug AND VersionId = @VersionId/);
+  });
+});
+
+describe("draft version tokens that cannot collide (DL-2, migration 225)", () => {
+  const HEX = "00000000000000aa";
+  const ver = (hex: string) => Buffer.from(hex, "hex");
+  const PROBE = /COL_LENGTH\(N'dbo\.ProcedureVersions', N'RowVer'\)/;
+  const batch = () => db.executeQuery.mock.calls.find((call) => /BEGIN TRANSACTION/.test(String(call[1])))!;
+  const withColumn = (present: boolean, batchRows: unknown[] = [{ Outcome: "ok", UpdatedAt: new Date("2026-12-01T00:00:00Z"), Version: ver(HEX) }]) =>
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) =>
+      PROBE.test(sql) ? [{ Len: present ? 8 : null }] : /BEGIN TRANSACTION/.test(sql) ? batchRows : [],
+    );
+
+  it("sends a hex token as a binary version, not a date, and checks it against the draft's RowVer under the lock", async () => {
+    withColumn(true);
+    await saveProcedureDraft(requestWithBody({ ...validDraft, updatedAt: HEX }), context);
+    const [, sql, params] = batch();
+    const byName = Object.fromEntries((params as { name: string; value: unknown }[]).map((p) => [p.name, p.value]));
+    expect(byName.ExpectedVer).toEqual(ver(HEX));
+    expect(byName.ExpectedAt).toBeNull();
+    expect(sql).toMatch(/@PrevVer = RowVer/);
+    expect(sql).toMatch(/@PrevVer <> @ExpectedVer/);
+  });
+
+  it("returns the new version so the next save does not depend on the second", async () => {
+    withColumn(true);
+    const response = await saveProcedureDraft(requestWithBody(validDraft), context);
+    expect(response.jsonBody).toMatchObject({ version: HEX });
+  });
+
+  it("answers 409 with the current version when the version moved, even within the same second", async () => {
+    withColumn(true, [{ Outcome: "conflict", UpdatedAt: new Date("2026-12-01T00:00:00Z"), Version: ver("00000000000000bb") }]);
+    const response = await saveProcedureDraft(requestWithBody({ ...validDraft, updatedAt: HEX }), context);
+    expect(response.status).toBe(409);
+    expect((response.jsonBody as any).current).toMatchObject({ version: "00000000000000bb" });
+  });
+
+  it("falls back to the date token while the column is absent, and never names RowVer", async () => {
+    withColumn(false, [{ Outcome: "ok", UpdatedAt: new Date("2026-12-01T00:00:00Z") }]);
+    const response = await saveProcedureDraft(requestWithBody({ ...validDraft, updatedAt: "2026-12-01T00:00:00.000Z" }), context);
+    expect(response.status).toBe(200);
+    const [, sql] = batch();
+    expect(sql).not.toMatch(/\bRowVer\b/);
+    expect(sql).toMatch(/@PrevAt <> CAST\(@ExpectedAt/);
+  });
+
+  describe("publishing what the approver read", () => {
+    const publish = { reviewIntervalMonths: 12, slug: "keys", versionId: "abc" };
+    function draftRow(row: Record<string, unknown>) {
+      db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+        if (PROBE.test(sql)) return [{ Len: 8 }];
+        if (/SELECT Audience, EndorsementAuthority/.test(sql)) return [{ Audience: "facilities", EndorsementAuthority: "team" }];
+        if (/UPDLOCK/.test(sql)) return [{ VersionId: "abc", ...row }];
+        if (/SET Status = 'published'/.test(sql)) return [{ VersionId: "abc" }];
+        return [];
+      });
+    }
+    const wrote = () => db.executeQuery.mock.calls.some((c) => /SET Status = '(published|archived)'/.test(String(c[1])));
+
+    it("refuses with 409 DRAFT_CHANGED when the draft was saved after it was read, and archives nothing", async () => {
+      draftRow({ RowVer: ver("00000000000000bb") });
+      const response = await publishProcedure(requestWithBody({ ...publish, draftToken: HEX }), context);
+      expect(response.status).toBe(409);
+      expect((response.jsonBody as any).code).toBe("DRAFT_CHANGED");
+      expect(wrote()).toBe(false);
+      expect(db.rollbackTransaction).toHaveBeenCalled();
+    });
+
+    it("publishes when the token still matches", async () => {
+      draftRow({ RowVer: ver(HEX) });
+      expect((await publishProcedure(requestWithBody({ ...publish, draftToken: HEX }), context)).status).toBe(200);
+    });
+
+    it("compares a date token to the second, for the column-absent case", async () => {
+      draftRow({ CreatedAt: new Date("2026-12-01T00:00:05.000Z") });
+      expect((await publishProcedure(requestWithBody({ ...publish, draftToken: "2026-12-01T00:00:04.000Z" }), context)).status).toBe(409);
+      expect((await publishProcedure(requestWithBody({ ...publish, draftToken: "2026-12-01T00:00:05.000Z" }), context)).status).toBe(200);
+    });
+
+    it("still publishes for an old client that sends no token", async () => {
+      draftRow({ RowVer: ver(HEX) });
+      expect((await publishProcedure(requestWithBody(publish), context)).status).toBe(200);
+    });
   });
 });
