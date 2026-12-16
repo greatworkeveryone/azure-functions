@@ -7,23 +7,15 @@ export interface ApprovalLimit {
   RoleName: string;
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
-
-let _cache: ApprovalLimit[] | null = null;
-let _cacheExpiry = 0;
-
+/**
+ * Reads the limits fresh on every call (EFF-C1). They used to be cached for 5 minutes per Function instance, and only
+ * the instance that handled an edit cleared its cache, so a lowered limit could still be exceeded on another instance.
+ * It is one small table, so there is no cache: every enforcement path sees an edit on its next check. The name is kept
+ * because many callers and tests refer to it.
+ */
 export async function getCachedApprovalLimits(connection: Connection): Promise<ApprovalLimit[]> {
-  if (_cache && Date.now() < _cacheExpiry) return _cache;
-  const rows = (await executeQuery(
-    connection,
-    `SELECT RoleName, MaxApprovalAmount FROM ApprovalLimits`,
-  )) as ApprovalLimit[];
-  _cache = rows;
-  _cacheExpiry = Date.now() + CACHE_TTL_MS;
-  return rows;
+  return (await executeQuery(connection, `SELECT RoleName, MaxApprovalAmount FROM ApprovalLimits`)) as ApprovalLimit[];
 }
 
-export function invalidateApprovalLimitsCache(): void {
-  _cache = null;
-  _cacheExpiry = 0;
-}
+/** Kept so existing callers still compile; there is nothing to clear. */
+export function invalidateApprovalLimitsCache(): void {}
