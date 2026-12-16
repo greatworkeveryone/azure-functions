@@ -136,6 +136,22 @@ describe("pauseMyob", () => {
     expect(admin.setPaused).toHaveBeenCalledWith(expect.anything(), expect.anything(), { companyFileId: null, note: "Back on", paused: false });
   });
 
+  it("retries a failed role lookup once, then still pauses for the CFO", async () => {
+    auth.rolesForRequest.mockRejectedValueOnce(new Error("db blip"));
+    expect((await pauseMyob(post({ note: "Stop", paused: true }), ctx)).status).toBe(200);
+    expect(admin.setPaused).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a clear retryable 503 when the role lookup keeps failing, and changes nothing", async () => {
+    auth.rolesForRequest.mockRejectedValue(new Error("db down"));
+    const res = await pauseMyob(post({ note: "Stop", paused: true }), ctx);
+    expect(res.status).toBe(503);
+    expect(JSON.stringify(res.jsonBody)).toContain("nothing was changed");
+    expect(res.headers).toMatchObject({ "Retry-After": "1" });
+    expect(admin.setPaused).not.toHaveBeenCalled();
+    auth.rolesForRequest.mockResolvedValue(["cfo"]);
+  });
+
   it("403s everyone else pausing or resuming", async () => {
     auth.rolesForRequest.mockResolvedValue(["accounts_manager"]);
     expect((await pauseMyob(post({ note: "Stop", paused: true }), ctx)).status).toBe(403);
