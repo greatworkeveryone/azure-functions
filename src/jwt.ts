@@ -67,6 +67,24 @@ export function devOverrideMisconfigured(): boolean {
   return process.env.DEV_ROLE_OVERRIDE_ENABLED === "true" && !isDevOverrideEnabled();
 }
 
+/** The tenant's signing keys could not be fetched: not a verdict on the token (SES-8). */
+export class KeyFetchError extends Error {
+  constructor(cause: unknown) {
+    super("could not fetch the signing keys");
+    this.name = "KeyFetchError";
+    this.cause = cause;
+  }
+}
+
+// Only a failure to reach or read the key set counts: a timeout, a non-200 from the key endpoint, or a non-JOSE
+// (network) error. An unknown key id, bad signature, expiry, issuer or audience stays a plain rejection, so a
+// forged token cannot turn a 401 into a 503.
+function isKeyFetchFailure(err: unknown): boolean {
+  if (err instanceof joseErrors.JWKSTimeout) return true;
+  if (err instanceof joseErrors.JOSEError) return err.constructor === joseErrors.JOSEError && /JSON Web Key Set/.test(err.message);
+  return true;
+}
+
 /**
  * Verifies an Entra ID JWT against the tenant's JWKS, checking signature,
  * expiry, issuer and audience. Returns the payload on success, null on any
@@ -80,7 +98,17 @@ export function devOverrideMisconfigured(): boolean {
  * (`sts.windows.net`) — Entra issues v1.0 issuer claims for some resource
  * audiences (notably Azure SQL).
  */
-export async function verifyEntraToken(
+export async function verifyEntraToken(token: string, expectedAudience: string | string[]): Promise<JWTPayload | null> {
+  try {
+    return await verifyEntraTokenStrict(token, expectedAudience);
+  } catch (err) {
+    if (err instanceof KeyFetchError) return null;
+    throw err;
+  }
+}
+
+/** As verifyEntraToken, but throws KeyFetchError when the signing keys could not be fetched, so the caller can answer 503 not 401. */
+export async function verifyEntraTokenStrict(
   token: string,
   expectedAudience: string | string[],
 ): Promise<JWTPayload | null> {
@@ -105,6 +133,10 @@ export async function verifyEntraToken(
     // Swallow any verification error — invalid signature, expired token,
     // wrong issuer/audience, network blip to JWKS, etc. The caller treats a
     // null return as "reject the request".
+    if (isKeyFetchFailure(err)) {
+      console.error("[jwt] could not fetch signing keys", err);
+      throw new KeyFetchError(err);
+    }
     if (!(err instanceof joseErrors.JOSEError)) {
       // Unexpected (non-jose) error — log so we don't silently lose signal,
       // but still fail closed.

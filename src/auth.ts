@@ -3,7 +3,7 @@ import { TYPES } from "tedious";
 import { noteAccess } from "./access/accessEvents";
 import { closeConnection, createServiceConnection, executeQuery } from "./db";
 import { acceptedAudiences } from "./apiAudience";
-import { isDevOverrideEnabled, verifyEntraToken } from "./jwt";
+import { isDevOverrideEnabled, KeyFetchError, verifyEntraToken, verifyEntraTokenStrict } from "./jwt";
 import { roleForbiddenResponse } from "./roleRefusal";
 import { Sentry } from "./sentry";
 
@@ -228,7 +228,13 @@ function lookupRolesForOid(oid: string): Promise<string[]> {
 }
 
 export async function rolesForRequest(request: HttpRequest): Promise<string[]> {
-  return (await resolveCaller(request)).roles;
+  try {
+    return (await resolveCaller(request)).roles;
+  } catch (err) {
+    // Keys unreachable: no roles read, nobody let through (as before). requireRole and registerSelf answer 503 instead.
+    if (err instanceof KeyFetchError) return [];
+    throw err;
+  }
 }
 
 /** `authenticated` is false for a missing, unverifiable or oid-less token (nothing to look roles up for). */
@@ -259,7 +265,7 @@ async function resolveCaller(request: HttpRequest): Promise<{ authenticated: boo
   // before trusting the `oid` claim. SQL would reject a forged token at the
   // DB layer, but here we look the user up via a service connection — SQL
   // never sees this token, so we must verify it ourselves.
-  const payload = await verifyEntraToken(sqlToken, acceptedAudiences());
+  const payload = await verifyEntraTokenStrict(sqlToken, acceptedAudiences());
   if (!payload) return { authenticated: false, roles: [] };
   const oid = typeof payload.oid === "string" ? payload.oid : null;
   if (!oid) return { authenticated: false, roles: [] };
@@ -285,11 +291,15 @@ async function resolveCaller(request: HttpRequest): Promise<{ authenticated: boo
  */
 export async function verifiedIdentityFromRequest(
   request: HttpRequest,
+  options: { throwOnKeyFetch?: boolean } = {},
 ): Promise<{ oid: string; name: string; email: string } | null> {
   const token = extractToken(request);
   if (!token) return null;
 
-  const payload = await verifyEntraToken(token, acceptedAudiences());
+  // throwOnKeyFetch: a caller that can answer 503 (registerSelf) gets KeyFetchError instead of a null that reads as 401.
+  const payload = options.throwOnKeyFetch
+    ? await verifyEntraTokenStrict(token, acceptedAudiences())
+    : await verifyEntraToken(token, acceptedAudiences());
   if (!payload || typeof payload.oid !== "string") return null;
 
   const name = typeof payload.name === "string" ? payload.name : null;
@@ -363,9 +373,9 @@ export async function requireRole(
   try {
     ({ authenticated, roles } = await resolveCaller(request));
   } catch (err) {
-    // The role lookup itself failed (transient DB/connection) — distinct from
-    // "user has no role". Fail to a retryable 503, never a misleading 403.
-    Sentry.captureException(err, { extra: { context: "requireRole role lookup" } });
+    // The role lookup itself failed (transient DB/connection), or the signing keys could not be fetched (SES-8) —
+    // distinct from "user has no role" or "token invalid". Fail to a retryable 503, never a misleading 401/403.
+    Sentry.captureException(err, { extra: { context: err instanceof KeyFetchError ? "requireRole key fetch" : "requireRole role lookup" } });
     return serviceUnavailableResponse();
   }
 

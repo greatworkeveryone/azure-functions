@@ -657,6 +657,15 @@ describe("registerSelf", () => {
     });
   }
 
+  it("answers 503 with a retry hint, not 401, when the signing keys could not be fetched (SES-8)", async () => {
+    const { KeyFetchError } = require("../jwt") as typeof import("../jwt");
+    auth.verifiedIdentityFromRequest.mockRejectedValueOnce(new KeyFetchError(new Error("timeout")));
+    const res = await registerSelf(makeAuthReq({ name: "Jane", preferred_username: "jane@co.com" }), ctx);
+    expect(res.status).toBe(503);
+    expect((res as { headers?: Record<string, string> }).headers?.["Retry-After"]).toBe("1");
+    expect(db.executeQuery).not.toHaveBeenCalled();
+  });
+
   it("returns role for an existing user matched by OID", async () => {
     db.executeQuery
       .mockResolvedValueOnce([{ UserID: 1, Role: "facilities" }])

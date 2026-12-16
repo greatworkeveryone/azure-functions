@@ -15,10 +15,12 @@ import {
   extractToken,
   requireRole,
   rolesForRequest,
+  serviceUnavailableResponse,
   unauthorizedResponse,
   verifiedIdentityFromRequest,
   verifiedRequestClaims,
 } from "../auth";
+import { KeyFetchError } from "../jwt";
 import { ACTION_ROLES } from "../action-roles";
 import { needsSecondPerson } from "../roleGrants";
 import { requestRoleGrant } from "./roleGrants";
@@ -520,7 +522,13 @@ export async function registerSelf(
   // writes the EntraOid→role mapping via a service connection, so Azure SQL
   // never validates the caller's token for us — an unverified decode would let
   // a forged token claim a pre-invited row (privilege escalation).
-  const identity = await verifiedIdentityFromRequest(request);
+  let identity;
+  try {
+    identity = await verifiedIdentityFromRequest(request, { throwOnKeyFetch: true });
+  } catch (err) {
+    if (err instanceof KeyFetchError) return serviceUnavailableResponse();
+    throw err;
+  }
   if (!identity) return unauthorizedResponse();
   const { oid, name, email: rawEmail } = identity;
 
