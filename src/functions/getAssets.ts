@@ -96,10 +96,10 @@ export async function getAssets(
   let connection;
   try {
     connection = await createRequestConnection(auth.token);
-    const columns = await assetColumns(connection, ASSET_LIST_COLUMNS);
+    const SELECT_COLUMNS = await assetColumns(connection, ASSET_LIST_COLUMNS);
     const rows = await executeQuery(
       connection,
-      `SELECT ${topClause}${columns}
+      `SELECT ${topClause}${SELECT_COLUMNS}
        ${ASSET_FROM}
        ${whereSql}
        ORDER BY a.BuildingId, a.Category, a.Name, a.AssetId${paginationSqlSuffix(pagination)}`,

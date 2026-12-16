@@ -194,16 +194,16 @@ export async function fetchAsset(
   options: { forUpdate?: boolean } = {},
 ): Promise<SqlRow | null> {
   const params = [{ name: "AssetId", type: TYPES.Int, value: assetId }];
-  const columns = await assetColumns(connection, ASSET_DETAIL_COLUMNS);
+  const SELECT_COLUMNS = await assetColumns(connection, ASSET_DETAIL_COLUMNS);
   const rows = options.forUpdate
     ? await executeQuery(
         connection,
-        `SELECT ${columns} ${ASSET_FROM_FOR_UPDATE} WHERE a.AssetId = @AssetId`,
+        `SELECT ${SELECT_COLUMNS} ${ASSET_FROM_FOR_UPDATE} WHERE a.AssetId = @AssetId`,
         params,
       )
     : await executeQuery(
         connection,
-        `SELECT ${columns} ${ASSET_FROM} WHERE a.AssetId = @AssetId`,
+        `SELECT ${SELECT_COLUMNS} ${ASSET_FROM} WHERE a.AssetId = @AssetId`,
         params,
       );
   return rows[0] ?? null;
