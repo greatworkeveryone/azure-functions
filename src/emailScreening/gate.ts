@@ -7,7 +7,8 @@
 // cannot be read counts as off, as everywhere). A danger result with no override for that very
 // screening returns a 422 with a plain message; an override covers the screening it was made against.
 
-import type { Connection } from "tedious";
+import { TYPES, type Connection } from "tedious";
+import { executeQuery } from "../db";
 import { loadKnownWorld } from "./known";
 import { FINDING_COPY, LEVEL_HEADLINE } from "./copy";
 import { screeningEnabled } from "./run";
@@ -69,6 +70,26 @@ export async function emailScreeningRefusal(connection: Connection, emailId: num
     };
   } catch (error) {
     logError(`email screening gate could not run for email ${emailId}: ${error instanceof Error ? error.message.slice(0, 160) : "error"}`);
+    return { body: { code: "email_screening_unavailable", error: SCREENING_UNAVAILABLE_MESSAGE }, status: 503 };
+  }
+}
+
+/**
+ * The same gate for a file claimed straight from an email onto a job: the email(s) that carry this blob are found by
+ * name and each must pass. Flag off: null at once. Flag on and the email cannot be found or read: refused (503).
+ */
+export async function emailScreeningRefusalForBlob(connection: Connection, blobName: string, logError: (message: string) => void = () => undefined): Promise<ScreeningRefusal | null> {
+  if (!(await screeningEnabled(connection))) return null;
+  try {
+    const rows = await executeQuery(connection, "SELECT EmailID FROM Emails WHERE CHARINDEX(@BlobName, AttachmentBlobs) > 0", [{ name: "BlobName", type: TYPES.NVarChar, value: blobName }]);
+    if (rows.length === 0) throw new Error("no email carries this attachment");
+    for (const row of rows) {
+      const refusal = await emailScreeningRefusal(connection, Number(row.EmailID), logError);
+      if (refusal) return refusal;
+    }
+    return null;
+  } catch (error) {
+    logError(`email screening gate could not run for attachment claim: ${error instanceof Error ? error.message.slice(0, 160) : "error"}`);
     return { body: { code: "email_screening_unavailable", error: SCREENING_UNAVAILABLE_MESSAGE }, status: 503 };
   }
 }

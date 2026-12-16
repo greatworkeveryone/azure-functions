@@ -22,6 +22,7 @@ import { record } from "../ledger";
 import { resolveLedgerActor } from "../ledger/actor";
 import { jobScope } from "../ledger/moneyDecisions";
 import { leaseDocumentRefusal, tenancyOfDocument } from "../tenancy-records";
+import { emailScreeningRefusalForBlob } from "../emailScreening/gate";
 import { DECISION_FILE_REFUSAL, requestsAboutAttachment } from "../jobDecisions/store";
 import {
   detachRefusal,
@@ -725,6 +726,9 @@ async function handleClaimEmailAttachment(
     const sasUrl = generateReadSasUrl(BlobName);
 
     connection = await createRequestConnection(token);
+    // A dangerous email's files are not copied onto a job unless a manager has overridden it (same gate as the promote routes).
+    const screened = await emailScreeningRefusalForBlob(connection, BlobName, (message) => context.error(message));
+    if (screened) return { status: screened.status, jsonBody: screened.body };
     const inserted = await executeQuery(
       connection,
       `INSERT INTO Attachments (JobID, BlobName, OriginalName, Extension, UploadedBy)
