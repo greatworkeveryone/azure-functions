@@ -78,7 +78,8 @@ describe("the migration scan, on crafted text", () => {
 const DELETE_ALLOWLIST: Record<string, { deleteBlob?: number; deleteFrom?: number; deleteOther?: number }> = {
   // The two definitions: deleteBlob and deletePublicBlob (SECS-03: the guard now sees both).
   "src/blob-storage.ts": { deleteBlob: 2 },
-  "src/functions/attachments.ts": { deleteBlob: 1, deleteFrom: 2 },
+  // DL-6: removing a job or work-request file archives the row and keeps the blob; only the quote/PO/invoice link-row delete is left.
+  "src/functions/attachments.ts": { deleteFrom: 1 },
   // REVIEWED (B2, 31 Oct 2026): deleteInspection hard-deletes only an untouched empty draft (never completed, no points,
   // no raised jobs, re-read under UPDLOCK/HOLDLOCK) and writes inspection.delete; anything else is archived (m181) and ledgered.
   // deleteOther: the four alias-form deletes (removeRoom, removePoint, removeAttachment, the linkRooms fold), draft-only

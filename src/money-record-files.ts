@@ -74,7 +74,7 @@ const listOf = (items: string[]) =>
   items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 
 export function linkedFileRefusal(links: MoneyLink[]): string {
-  return `This file is attached to ${listOf(links.map(linkLabel))}, so it can't be deleted. Take it off there first.`;
+  return `This file is attached to ${listOf(links.map(linkLabel))}, so it can't be removed. Take it off there first.`;
 }
 
 // Why a record's files are fixed, read in the same batch as the link (UPDLOCK

@@ -270,7 +270,7 @@ export async function tenancyOfDocument(connection: Connection, attachmentId: nu
 }
 
 export const leaseDocumentRefusal = (legalName: string) =>
-  `This file is a lease document of ${legalName}, so it can't be deleted. Archive it instead.`;
+  `This file is a lease document of ${legalName}, so it can't be removed. Archive it instead.`;
 
 const ARCHIVE_SQL = `UPDATE dbo.Tenants SET ArchivedAt = SYSUTCDATETIME(), ArchivedBy = @By
  WHERE TenantId = @Id AND ArchivedAt IS NULL`;

@@ -152,97 +152,153 @@ describe("claimEmailAttachment", () => {
   });
 });
 
-describe("deleteAttachment only deletes blobs the row owns", () => {
-  const row = (BlobName: string, UploadedBy = "caller-oid") => [{ BlobName, MyBuildingsConfirmedAt: null, UploadedBy, JobID: 12 }];
-
-  it("deletes the blob of a file uploaded to the job", async () => {
-    db.executeQuery.mockResolvedValueOnce(row(`attachments/jobs/12/${UUID}.pdf`));
-    const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
-    expect(res.status).toBe(200);
-    expect(blob.deleteBlob).toHaveBeenCalledWith(`attachments/jobs/12/${UUID}.pdf`);
-  });
+describe("deleteAttachment archives the row and keeps the file (DL-6)", () => {
+  const row = (BlobName: string, extra: Record<string, unknown> = {}) => [{ ArchivedAt: null, BlobName, JobID: 12, UploadedBy: "caller-oid", ...extra }];
+  const ARCHIVE = /UPDATE Attachments SET ArchivedAt = SYSUTCDATETIME\(\), ArchivedBy = @By WHERE Id = @Id AND ArchivedAt IS NULL/;
+  const ledger = () => require("../ledger") as { record: jest.Mock };
 
   it.each([
-    ["a claimed email attachment (the email owns it)", EMAIL_BLOB],
-    ["an inspection photo copied to a raised job", `inspections/${UUID}.jpg`],
-    ["a legacy traversal name", "emails/x/../../../key-photos/keys/a.jpg"],
-  ])("keeps the blob for %s and removes only the row", async (_label, name) => {
+    ["a file uploaded to the job", `attachments/jobs/12/${UUID}.pdf`, "caller-oid"],
+    ["a claimed email attachment", EMAIL_BLOB, "someone-else"],
+    ["an inspection photo copied to a raised job", `inspections/${UUID}.jpg`, "someone-else"],
+    ["a legacy traversal name", "emails/x/../../../key-photos/keys/a.jpg", "someone-else"],
+  ])("marks %s archived and never touches the blob or the row", async (_label, name, uploader) => {
     auth.rolesForRequest.mockResolvedValue(["admin"]);
-    db.executeQuery.mockResolvedValueOnce(row(name, "someone-else"));
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(name, { UploadedBy: uploader }) : []));
     const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
     expect(res.status).toBe(200);
+    expect(res.jsonBody).toEqual({ archived: 5 });
     expect(blob.deleteBlob).not.toHaveBeenCalled();
-    expect(sqlCalls().some((s: string) => /DELETE FROM Attachments/.test(s))).toBe(true);
+    expect(sqlCalls().some((s: string) => /DELETE\s+FROM\s+Attachments/i.test(s))).toBe(false);
+    expect(sqlCalls().some((s: string) => ARCHIVE.test(s))).toBe(true);
   });
-});
 
-describe("deleteAttachment ordering and asset links", () => {
-  const rowFor = [{ BlobName: `attachments/jobs/12/${UUID}.pdf`, MyBuildingsConfirmedAt: null, UploadedBy: "caller-oid", JobID: 12 }];
+  it("stamps who removed it", async () => {
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`) : []));
+    await deleteAttachment(post({ AttachmentID: 5 }), ctx);
+    const call = db.executeQuery.mock.calls.find((c: unknown[]) => ARCHIVE.test(String(c[1])))!;
+    expect((call[2] as { name: string; value: unknown }[]).find((p) => p.name === "By")?.value).toBe("Fay");
+  });
 
-  it("409s and keeps the row and blob when the file is attached to an asset", async () => {
+  it("409s and changes nothing when the file is attached to an asset", async () => {
     auth.rolesForRequest.mockResolvedValue(["admin"]);
     db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
-      if (sql.includes("FROM Attachments a")) return rowFor;
+      if (sql.includes("FROM Attachments a")) return row(`attachments/jobs/12/${UUID}.pdf`);
       if (sql.includes("dbo.AssetAttachments")) return [{ AssetId: 3 }];
       return [];
     });
     const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
     expect(res.status).toBe(409);
-    expect(sqlCalls().some((s: string) => /DELETE FROM Attachments/.test(s))).toBe(false);
-    expect(blob.deleteBlob).not.toHaveBeenCalled();
+    expect(sqlCalls().some((s: string) => ARCHIVE.test(s))).toBe(false);
     expect(db.rollbackTransaction).toHaveBeenCalled();
   });
 
-  it("deletes the row and commits before touching the blob", async () => {
+  it("ledgers attachment.archive against the job in the same transaction, before the commit", async () => {
+    ledger().record.mockClear();
     const order: string[] = [];
     db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
-      if (sql.includes("FROM Attachments a")) return rowFor;
-      if (sql.startsWith("DELETE FROM Attachments")) order.push("row");
+      if (sql.includes("FROM Attachments a")) return row(`attachments/jobs/12/${UUID}.pdf`, { OriginalName: "quote.pdf" });
+      if (ARCHIVE.test(sql)) order.push("row");
       return [];
     });
+    ledger().record.mockImplementationOnce(async () => { order.push("ledger"); });
     db.commitTransaction.mockImplementationOnce(async () => { order.push("commit"); });
-    blob.deleteBlob.mockImplementationOnce(async () => { order.push("blob"); });
-    const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
-    expect(res.status).toBe(200);
-    expect(order).toEqual(["row", "commit", "blob"]);
-  });
-
-  it("ledgers the delete against the job before the commit", async () => {
-    const ledger = require("../ledger") as { record: jest.Mock };
-    ledger.record.mockClear();
-    const order: string[] = [];
-    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
-      if (sql.includes("FROM Attachments a")) return [{ ...rowFor[0], OriginalName: "quote.pdf" }];
-      return [];
-    });
-    ledger.record.mockImplementationOnce(async () => { order.push("ledger"); });
-    db.commitTransaction.mockImplementationOnce(async () => { order.push("commit"); });
-    const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
-    expect(res.status).toBe(200);
-    expect(order).toEqual(["ledger", "commit"]);
-    expect(ledger.record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      action: "attachment.delete",
+    expect((await deleteAttachment(post({ AttachmentID: 5 }), ctx)).status).toBe(200);
+    expect(order).toEqual(["row", "ledger", "commit"]);
+    expect(ledger().record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: "attachment.archive",
       before: expect.objectContaining({ attachmentId: 5, fileName: "quote.pdf" }),
       subject: { id: 12, type: "job" },
     }));
   });
 
-  it("rolls back and keeps the blob when the row delete fails", async () => {
-    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
-      if (sql.includes("FROM Attachments a")) return rowFor;
-      if (sql.startsWith("DELETE FROM Attachments")) throw new Error("fk");
-      return [];
-    });
-    const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
-    expect(res.status).toBe(500);
-    expect(db.rollbackTransaction).toHaveBeenCalled();
-    expect(blob.deleteBlob).not.toHaveBeenCalled();
+  it("writes the same record for a work-request file with no job", async () => {
+    ledger().record.mockClear();
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/wr/99/${UUID}.pdf`, { JobID: null, WorkRequestID: 99 }) : []));
+    expect((await deleteAttachment(post({ AttachmentID: 5 }), ctx)).status).toBe(200);
+    expect(ledger().record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: "attachment.archive",
+      subject: { id: 99, type: "work_request" },
+    }));
   });
 
-  it("still succeeds when the blob delete fails after the commit", async () => {
-    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? rowFor : []));
-    blob.deleteBlob.mockRejectedValueOnce(new Error("gone"));
+  it("records a file on neither a job nor a work request against the attachment itself", async () => {
+    ledger().record.mockClear();
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/x/${UUID}.pdf`, { JobID: null, WorkRequestID: null }) : []));
     expect((await deleteAttachment(post({ AttachmentID: 5 }), ctx)).status).toBe(200);
+    expect(ledger().record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "attachment.archive", subject: { id: 5, type: "attachment" } }));
+  });
+
+  it("rolls back when the ledger row cannot be written, so nothing is archived unrecorded", async () => {
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`) : []));
+    ledger().record.mockRejectedValueOnce(new Error("ledger down"));
+    const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
+    expect(res.status).toBe(500);
+    expect(db.commitTransaction).not.toHaveBeenCalled();
+    expect(db.rollbackTransaction).toHaveBeenCalled();
+  });
+
+  it("rolls back when the archive write fails", async () => {
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => {
+      if (sql.includes("FROM Attachments a")) return row(`attachments/jobs/12/${UUID}.pdf`);
+      if (ARCHIVE.test(sql)) throw new Error("fk");
+      return [];
+    });
+    expect((await deleteAttachment(post({ AttachmentID: 5 }), ctx)).status).toBe(500);
+    expect(db.rollbackTransaction).toHaveBeenCalled();
+  });
+
+  it("answers an already archived file without writing or ledgering again", async () => {
+    ledger().record.mockClear();
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`, { ArchivedAt: new Date() }) : []));
+    const res = await deleteAttachment(post({ AttachmentID: 5 }), ctx);
+    expect(res.status).toBe(200);
+    expect(sqlCalls().some((s: string) => ARCHIVE.test(s))).toBe(false);
+    expect(ledger().record).not.toHaveBeenCalled();
+  });
+
+  it("restores an archived file for its uploader, ledgered as attachment.restore", async () => {
+    ledger().record.mockClear();
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`, { ArchivedAt: new Date() }) : []));
+    const res = await deleteAttachment(post({ AttachmentID: 5, restore: true }), ctx);
+    expect(res.jsonBody).toEqual({ restored: 5 });
+    expect(sqlCalls().some((s: string) => /UPDATE Attachments SET ArchivedAt = NULL, ArchivedBy = NULL WHERE Id = @Id AND ArchivedAt IS NOT NULL/.test(s))).toBe(true);
+    expect(ledger().record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "attachment.restore", subject: { id: 12, type: "job" } }));
+  });
+
+  it("still refuses someone who is neither the uploader nor an admin", async () => {
+    auth.rolesForRequest.mockResolvedValue(["facilities"]);
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`, { UploadedBy: "other" }) : []));
+    expect((await deleteAttachment(post({ AttachmentID: 5 }), ctx)).status).toBe(403);
+    expect(sqlCalls().some((s: string) => ARCHIVE.test(s))).toBe(false);
+  });
+
+  it("refuses a restore from someone who is neither the uploader nor an admin, and writes nothing", async () => {
+    ledger().record.mockClear();
+    auth.rolesForRequest.mockResolvedValue(["facilities"]);
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`, { ArchivedAt: new Date(), UploadedBy: "other" }) : []));
+    expect((await deleteAttachment(post({ AttachmentID: 5, restore: true }), ctx)).status).toBe(403);
+    expect(sqlCalls().some((s: string) => /ArchivedAt = NULL/.test(s))).toBe(false);
+    expect(ledger().record).not.toHaveBeenCalled();
+  });
+
+  it("leaves archived files out of the job and work-request lists", async () => {
+    db.executeQuery.mockResolvedValue([]);
+    await getAttachments(get({ jobId: "12" }), ctx);
+    await getAttachments(get({ workRequestId: "99" }), ctx);
+    const reads = sqlCalls().filter((s: string) => /FROM Attachments WHERE/.test(s));
+    expect(reads).toHaveLength(2);
+    for (const sql of reads) expect(sql).toContain("ArchivedAt IS NULL");
+  });
+});
+
+describe("archived files stay out of the other reads (DL-6)", () => {
+  it("leaves them out of the work-request attachment count, the director packet and the raise-a-job photo list", () => {
+    const { WR_OVERLAY_JOIN } = require("../wr-overlay") as { WR_OVERLAY_JOIN: string };
+    expect(WR_OVERLAY_JOIN).toContain("FROM Attachments WHERE ArchivedAt IS NULL GROUP BY");
+    const fs = require("fs") as typeof import("fs");
+    expect(fs.readFileSync(require("path").join(__dirname, "../pdf/job-packet-loader.ts"), "utf8")).toMatch(/a\.JobID = @JobID\s+AND a\.ArchivedAt IS NULL/);
+    expect(fs.readFileSync(require("path").join(__dirname, "raiseJob.ts"), "utf8")).toContain("WHERE JobID = @JobID AND ArchivedAt IS NULL AND ContentType");
   });
 });
 

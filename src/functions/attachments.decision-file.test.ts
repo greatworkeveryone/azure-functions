@@ -82,21 +82,21 @@ describe("deleteAttachment and the file a decision request is about", () => {
     expect(call?.[2]).toEqual([expect.objectContaining({ name: "AttachmentId", value: 7 })]);
   });
 
-  it("still deletes a file no request is about", async () => {
+  it("still removes a file no request is about: archived, the file kept", async () => {
     const res = await deleteAttachment(post({ AttachmentID: 7 }), ctx);
 
     expect(res.status).toBe(200);
-    expect(blob.deleteBlob).toHaveBeenCalledWith("attachments/jobs/12/3f2b6c1e-8a4d-4f7e-9b21-6c0d5e7a9f10.pdf");
-    expect(ran(/DELETE FROM Attachments WHERE Id = @Id/)).toBe(true);
+    expect(blob.deleteBlob).not.toHaveBeenCalled();
+    expect(ran(/UPDATE Attachments SET ArchivedAt = SYSUTCDATETIME\(\)/)).toBe(true);
   });
 
-  it("deletes files as it always did where migration 137 has not been applied (no table, so no request)", async () => {
+  it("removes files as it always did where migration 137 has not been applied (no table, so no request)", async () => {
     aboutFileError = Object.assign(new Error("Invalid object name 'dbo.JobDecisionRequests'."), { number: 208 });
 
     const res = await deleteAttachment(post({ AttachmentID: 7 }), ctx);
 
     expect(res.status).toBe(200);
-    expect(ran(/DELETE FROM Attachments WHERE Id = @Id/)).toBe(true);
+    expect(ran(/UPDATE Attachments SET ArchivedAt = SYSUTCDATETIME\(\)/)).toBe(true);
   });
 
   it("does not delete anything when the check itself fails for another reason", async () => {

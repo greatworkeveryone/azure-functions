@@ -65,7 +65,6 @@ const REVIEWED_TIMERS: Record<string, string> = {
 // at the blob.
 const REVIEWED_BLOB_DELETES: Record<string, string[]> = {
   "blob-storage.ts": ["deleteIfExists", "deleteIfExists"],
-  "functions/attachments.ts": ["deleteBlob"],
   // Removes the blob it uploaded a moment earlier when the register insert did not commit;
   // the key is fresh (randomUUID), and the cleanup re-checks that no RegisterDocuments row references it.
   "functions/document-register.ts": ["deleteBlob"],

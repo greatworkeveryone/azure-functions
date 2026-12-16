@@ -19,6 +19,7 @@ import { readCallerRoles } from "../procedureAccess";
 import { approvalRequestOf, parseBlocks, splitAudience, toIsoDate, toIsoDateTime } from "../procedureLibrary";
 import { ENDORSER_ROLES, canAccessProcedure } from "../procedureEndorsement";
 import { PROCEDURE_EDITOR_GATE } from "../procedureRoles";
+import { procedureRowVerExists, rowVerHex } from "../procedureDraftToken";
 
 /**
  * The directors an editor can ask to approve a draft, by name. Read on the service
@@ -79,12 +80,13 @@ export async function getProcedures(request: HttpRequest, context: InvocationCon
   try {
     connection = await createRequestConnection(token);
     const archived = await readArchived(connection);
+    const VER_COLUMN = (await procedureRowVerExists(connection)) ? ", v.RowVer" : "";
     const rows = await executeQuery(
       connection,
       `SELECT p.Slug, p.Category, p.Audience, p.SortOrder, p.Owner, p.EndorsementAuthority, p.EndorsementVersion, p.SectionId, sec.Name AS SectionName,
               v.VersionId, v.VersionNo, v.Title, v.Summary, v.BlocksJson, v.Status,
               v.CreatedBy, v.CreatedAt, v.ApprovedBy, v.ApprovedAt, v.PublishedAt, v.ReviewDue,
-              v.ApprovalRequestedAt, v.ApprovalRequestedBy, v.ApprovalRequestedFromUserId, v.ApprovalRequestedFromName
+              v.ApprovalRequestedAt, v.ApprovalRequestedBy, v.ApprovalRequestedFromUserId, v.ApprovalRequestedFromName${VER_COLUMN}
        FROM dbo.Procedures p
        LEFT JOIN dbo.LibrarySections sec ON sec.SectionId = p.SectionId
        LEFT JOIN dbo.ProcedureVersions v ON v.Slug = p.Slug
@@ -127,6 +129,7 @@ export async function getProcedures(request: HttpRequest, context: InvocationCon
         publishedAt: toIsoDateTime(row.PublishedAt),
         ...approvalRequestOf(row),
         reviewDue: toIsoDate(row.ReviewDue),
+        ...(rowVerHex(row.RowVer) ? { rowVersion: rowVerHex(row.RowVer) } : {}),
         status: String(row.Status),
         summary: String(row.Summary),
         title: String(row.Title),

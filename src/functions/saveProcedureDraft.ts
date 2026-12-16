@@ -9,6 +9,17 @@
 // value this endpoint and getProcedures' createdAt return). When sent and the draft
 // has since been saved, published or removed, nothing is written and the answer is
 // 409 with the current updatedAt. Omitted, the save is last-writer-wins as before.
+// `updatedAt` may instead be the draft's RowVer as 16 hex characters (migration 225; the response's `version`): two saves
+// in one second then no longer share a token. Opaque to the client; while the column is absent the timestamp is used.
+//
+// Optional `expectNoDraft: true`: the editor opened the procedure with no draft (just after a publish, or a new
+// slug). When a draft exists by the time the save runs, nothing is written and the answer is 409, so a first draft
+// cannot overwrite a colleague's. Without either token the save is last-writer-wins, for old clients only: the
+// screens always send one.
+//
+// Before a draft is replaced its text is copied to dbo.ProcedureDraftHistory (migration 223, append-only). The copy
+// is skipped, not failed, while that table does not exist yet.
+//
 // The response carries the new updatedAt and approvalRequestCleared (true when the
 // save withdrew a pending request for approval).
 //
@@ -32,6 +43,7 @@ import { canReadProcedure } from "../procedureAudience";
 import { KNOWN_AUDIENCES, MAX_BLOCKS_BYTES, validateBlocks } from "../procedureLibrary";
 import { PROCEDURE_EDITOR_GATE } from "../procedureRoles";
 import { parseSectionId } from "../librarySections";
+import { parseDraftToken, procedureRowVerExists, rowVerHex } from "../procedureDraftToken";
 
 export async function saveProcedureDraft(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const denied = await requireRole(request, PROCEDURE_EDITOR_GATE);
@@ -71,11 +83,14 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
       .filter((role) => KNOWN_AUDIENCES.includes(role));
     const written = audience.length > 0 ? audience : ["all"];
 
-    const rawToken = body?.updatedAt ?? body?.version;
-    const expectedAt = rawToken === undefined || rawToken === null ? null : new Date(String(rawToken));
-    if (expectedAt !== null && Number.isNaN(expectedAt.getTime())) {
-      return { status: 400, jsonBody: { error: "updatedAt must be the date-time of the draft you were shown" } };
+    const draftToken = parseDraftToken(body?.updatedAt ?? body?.version);
+    if (draftToken.kind === "bad") {
+      return { status: 400, jsonBody: { error: "updatedAt must be the version or date-time of the draft you were shown" } };
     }
+    const expectedAt = draftToken.kind === "time" ? draftToken.at : null;
+    const expectedVer = draftToken.kind === "version" ? Buffer.from(draftToken.hex, "hex") : null;
+
+    const expectNoDraft = body?.expectNoDraft === true;
 
     const rawSection = body?.sectionId;
     const sectionId = rawSection === undefined || rawSection === null ? null : parseSectionId(rawSection);
@@ -104,6 +119,10 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
       sectionName = String(section[0].Name);
     }
 
+    // RowVer (migration 225) is read when the column exists; until then the CreatedAt token is all there is.
+    const hasVer = await procedureRowVerExists(connection);
+    const PREV_VER_ASSIGN = hasVer ? "@PrevVer = RowVer," : "";
+    const NEW_VER_SELECT = hasVer ? "RowVer AS Version," : "";
     const rows = await executeQuery(
       connection,
       `SET XACT_ABORT ON;
@@ -115,16 +134,24 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
                 ISNULL((SELECT MAX(SortOrder) FROM dbo.Procedures), 0) + 1, @SectionId;
 
        -- The draft as it stands, held until commit: its save time and whether a request is pending.
-       DECLARE @PrevAt DATETIME2(0), @HadRequest BIT = 0;
-       SELECT @PrevAt = CreatedAt, @HadRequest = CASE WHEN ApprovalRequestedAt IS NULL THEN 0 ELSE 1 END
+       DECLARE @PrevAt DATETIME2(0), @HadRequest BIT = 0, @PrevVer BINARY(8);
+       SELECT @PrevAt = CreatedAt, ${PREV_VER_ASSIGN} @HadRequest = CASE WHEN ApprovalRequestedAt IS NULL THEN 0 ELSE 1 END
        FROM dbo.ProcedureVersions WITH (UPDLOCK, HOLDLOCK) WHERE Slug = @Slug AND Status = 'draft';
 
-       IF @ExpectedAt IS NOT NULL AND (@PrevAt IS NULL OR @PrevAt <> CAST(@ExpectedAt AS DATETIME2(0)))
+       IF (@ExpectedAt IS NOT NULL AND (@PrevAt IS NULL OR @PrevAt <> CAST(@ExpectedAt AS DATETIME2(0))))
+          OR (@ExpectedVer IS NOT NULL AND (@PrevAt IS NULL OR @PrevVer IS NULL OR @PrevVer <> @ExpectedVer))
+          OR (@ExpectNoDraft = 1 AND @PrevAt IS NOT NULL)
        BEGIN
          ROLLBACK TRANSACTION;
-         SELECT 'conflict' AS Outcome, @PrevAt AS UpdatedAt, CAST(0 AS BIT) AS ApprovalRequestCleared;
+         SELECT 'conflict' AS Outcome, @PrevAt AS UpdatedAt, @PrevVer AS Version, CAST(0 AS BIT) AS ApprovalRequestCleared;
          RETURN;
        END
+
+       -- Keep the text about to be replaced (DL-2). Skipped until migration 223 has been applied.
+       IF @PrevAt IS NOT NULL AND OBJECT_ID('dbo.ProcedureDraftHistory', 'U') IS NOT NULL
+         INSERT INTO dbo.ProcedureDraftHistory (Slug, VersionNo, Title, Summary, BlocksJson, SavedBy, SavedAt, ReplacedBy)
+         SELECT Slug, VersionNo, Title, Summary, BlocksJson, CreatedBy, CreatedAt, @Author
+         FROM dbo.ProcedureVersions WHERE Slug = @Slug AND Status = 'draft';
 
        -- An edit withdraws any request for approval: what was asked about is gone.
        UPDATE dbo.ProcedureVersions
@@ -143,7 +170,7 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
        IF @SectionId IS NOT NULL
          UPDATE dbo.Procedures SET SectionId = @SectionId WHERE Slug = @Slug AND ISNULL(SectionId, 0) <> @SectionId;
 
-       SELECT 'ok' AS Outcome, CreatedAt AS UpdatedAt, @HadRequest AS ApprovalRequestCleared
+       SELECT 'ok' AS Outcome, CreatedAt AS UpdatedAt, ${NEW_VER_SELECT} @HadRequest AS ApprovalRequestCleared
        FROM dbo.ProcedureVersions WHERE Slug = @Slug AND Status = 'draft';
 
        COMMIT TRANSACTION;`,
@@ -156,6 +183,8 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
         { name: "Blocks", type: TYPES.NVarChar, value: blocksJson },
         { name: "Author", type: TYPES.NVarChar, value: author?.name ?? author?.email ?? "Unknown" },
         { name: "ExpectedAt", type: TYPES.DateTime2, value: expectedAt },
+        { name: "ExpectedVer", type: TYPES.Binary, value: expectedVer },
+        { name: "ExpectNoDraft", type: TYPES.Bit, value: expectNoDraft },
         { name: "SectionId", type: TYPES.Int, value: sectionId },
         { name: "SectionName", type: TYPES.NVarChar, value: sectionName },
       ],
@@ -166,7 +195,7 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
     if (outcome?.Outcome === "conflict") {
       return {
         status: 409,
-        jsonBody: { current: { updatedAt }, error: "This draft was saved by someone else, or published, since you opened it. Reload to see it as it is now." },
+        jsonBody: { current: { updatedAt, version: rowVerHex(outcome.Version) }, error: "This draft was saved by someone else, or published, since you opened it. Reload to see it as it is now." },
       };
     }
     if (outcome?.ApprovalRequestCleared === true) {
@@ -185,7 +214,7 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
         });
       }
     }
-    return { status: 200, jsonBody: { approvalRequestCleared: outcome?.ApprovalRequestCleared === true, ok: true, updatedAt } };
+    return { status: 200, jsonBody: { approvalRequestCleared: outcome?.ApprovalRequestCleared === true, ok: true, updatedAt, version: rowVerHex(outcome?.Version) } };
   } catch (error: any) {
     context.error("saveProcedureDraft failed:", error.message);
     return errorResponse("Save procedure draft failed", error.message);

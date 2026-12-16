@@ -88,6 +88,9 @@ export const LEDGER_ACTIONS = {
   // owns it, the blob are gone, so the ledger keeps the name. Files with no job
   // (legacy work-request intake) have no subject here and are not ledgered.
   "attachment.delete": { exception: true, reasonRequired: false, subjects: ["job"] },
+  // A file removed from a job or work request is archived, never deleted (DL-6); restore puts it back.
+  "attachment.archive": { exception: true, reasonRequired: false, subjects: ["attachment", "job", "work_request"] },
+  "attachment.restore": { exception: false, reasonRequired: false, subjects: ["attachment", "job", "work_request"] },
 
   // Role, limit and attribution decisions (WP19b)
   "approval_limit.change": { exception: true, reasonRequired: false, subjects: ["approval_limit"] },
@@ -132,6 +135,8 @@ export const LEDGER_ACTIONS = {
   "agreed_service.edit": { exception: false, reasonRequired: false, subjects: ["agreed_service"] },
   "agreed_service.archive": { exception: true, reasonRequired: true, subjects: ["agreed_service"] },
   "agreed_service.unarchive": { exception: true, reasonRequired: true, subjects: ["agreed_service"] },
+  // An asset edit keeps the old values in `before` (DL-5).
+  "asset.update": { exception: false, reasonRequired: false, subjects: ["asset"] },
   // A bay added or edited on the carpark routes (BL-1): the edit keeps the old values in `before`.
   "carpark.create": { exception: false, reasonRequired: false, subjects: ["carpark"] },
   "carpark.update": { exception: false, reasonRequired: false, subjects: ["carpark"] },
