@@ -13,7 +13,8 @@
 
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 import { closeConnection, createRequestConnection, createServiceRequestConnection, executeQuery } from "../db";
-import { AppRole, errorResponse, extractToken, requireRole, unauthorizedResponse } from "../auth";
+import { TYPES } from "tedious";
+import { AppRole, errorResponse, forbiddenResponse, extractToken, requireRole, unauthorizedResponse } from "../auth";
 import { listActiveUsers } from "../escalation/store";
 import { readCallerRoles } from "../procedureAccess";
 import { approvalRequestOf, parseBlocks, splitAudience, toIsoDate, toIsoDateTime } from "../procedureLibrary";
@@ -26,6 +27,8 @@ import { procedureRowVerExists, rowVerHex } from "../procedureDraftToken";
  * connection (the user table is not the editor's to read) and never fatal: the
  * library is more use without the picker than not at all.
  */
+const DRAFT_HISTORY_CAP = 20;
+
 async function listApprovers(context: InvocationContext): Promise<Array<{ name: string; role: string; userId: number }>> {
   let connection;
   try {
@@ -58,6 +61,55 @@ async function readArchived(connection: Awaited<ReturnType<typeof createRequestC
   return archived;
 }
 
+/**
+ * ?draftHistory=<slug>: the text of the drafts that were replaced, newest first, at most 20 (migration 223). Editors
+ * only, and only for a procedure written for their team. Empty while the table does not exist yet.
+ */
+async function readDraftHistory(
+  request: HttpRequest,
+  context: InvocationContext,
+  token: string,
+  slug: string,
+  isEditor: boolean,
+  roles: string[],
+): Promise<HttpResponseInit> {
+  if (!isEditor) return forbiddenResponse("Only people who edit procedures can see earlier drafts.");
+  let connection;
+  try {
+    connection = await createRequestConnection(token);
+    const policy = await executeQuery(connection, "SELECT Audience, EndorsementAuthority FROM dbo.Procedures WHERE Slug = @Slug", [
+      { name: "Slug", type: TYPES.NVarChar, value: slug },
+    ]);
+    if (policy.length === 0) return { status: 200, jsonBody: { history: [] } };
+    if (!canAccessProcedure(roles, splitAudience(policy[0].Audience), String(policy[0].EndorsementAuthority ?? "team"))) {
+      return forbiddenResponse("That procedure is written for another team.");
+    }
+    const present = await executeQuery(connection, "SELECT OBJECT_ID('dbo.ProcedureDraftHistory', 'U') AS TableId");
+    if (present[0]?.TableId == null) return { status: 200, jsonBody: { history: [] } };
+    const rows = await executeQuery(
+      connection,
+      `SELECT TOP (${DRAFT_HISTORY_CAP}) HistoryId, VersionNo, Title, Summary, BlocksJson, SavedBy, SavedAt
+       FROM dbo.ProcedureDraftHistory WHERE Slug = @Slug ORDER BY ReplacedAt DESC, HistoryId DESC`,
+      [{ name: "Slug", type: TYPES.NVarChar, value: slug }],
+    );
+    const history = rows.slice(0, DRAFT_HISTORY_CAP).map((row) => ({
+      blocks: parseBlocks(row.BlocksJson, slug, (message) => context.warn(message)),
+      historyId: String(row.HistoryId),
+      savedAt: toIsoDateTime(row.SavedAt),
+      savedBy: String(row.SavedBy),
+      summary: String(row.Summary),
+      title: String(row.Title),
+      version: Number(row.VersionNo),
+    }));
+    return { status: 200, jsonBody: { history } };
+  } catch (error: any) {
+    context.error("getProcedures draft history failed:", error.message);
+    return errorResponse("Get earlier drafts failed", error.message);
+  } finally {
+    if (connection) closeConnection(connection);
+  }
+}
+
 export async function getProcedures(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
   if (!token) return unauthorizedResponse();
@@ -72,6 +124,9 @@ export async function getProcedures(request: HttpRequest, context: InvocationCon
   // Everyone reads what is written for them, through the role hierarchy. If their
   // roles can't be read they get what is for everyone: fail closed.
   const roles = (await readCallerRoles(request)) ?? [];
+
+  const historySlug = request.query?.get?.("draftHistory");
+  if (historySlug) return readDraftHistory(request, context, token, historySlug, isEditor, roles);
 
   // ?archived=true lists only the archived ones, for the people who manage the library; otherwise they are left out.
   const archivedOnly = isEditor && request.query?.get?.("archived") === "true";

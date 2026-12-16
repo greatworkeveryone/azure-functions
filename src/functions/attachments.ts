@@ -207,6 +207,9 @@ async function handleUploadAttachment(request: HttpRequest, context: InvocationC
 // ── GET /api/getAttachments?jobId=X | ?workRequestId=X ───────────────────────
 // Pass `jobId` (preferred) for the job-scoped list, or `workRequestId` for
 // the legacy WR-scoped view (used by the WR detail surfaces during cutover).
+// `includeArchived=true` adds `archived`: the files removed from that job or request (ArchivedAt / ArchivedBy),
+// newest removal first, each marked `Archived: true`, with no read link. The same role check applies, and
+// without the flag the answer is exactly as before.
 
 async function handleGetAttachments(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
   const token = extractToken(request);
@@ -263,6 +266,22 @@ async function handleGetAttachments(request: HttpRequest, context: InvocationCon
       LinkedTo: linkedTo.get(r.Id) ?? [],
       sasUrl: r.MyBuildingsConfirmedAt ? null : readSasOrNull(r.BlobName),
     }));
+
+    if (request.query.get("includeArchived") === "true") {
+      const removed = jobId !== null
+        ? await executeQuery(
+            connection,
+            `SELECT ${ATTACHMENT_COLUMNS}, ArchivedAt, ArchivedBy FROM Attachments WHERE JobID=@JobID AND ArchivedAt IS NOT NULL ORDER BY ArchivedAt DESC`,
+            [{ name: "JobID", type: TYPES.Int, value: jobId }],
+          )
+        : await executeQuery(
+            connection,
+            `SELECT ${ATTACHMENT_COLUMNS}, ArchivedAt, ArchivedBy FROM Attachments WHERE WorkRequestID=@WorkRequestID AND ArchivedAt IS NOT NULL ORDER BY ArchivedAt DESC`,
+            [{ name: "WorkRequestID", type: TYPES.Int, value: workRequestId }],
+          );
+      const archived = removed.map((r: any) => ({ ...r, Archived: true, BlobName: undefined, sasUrl: null }));
+      return { status: 200, jsonBody: { archived, attachments, count: attachments.length } };
+    }
 
     return { status: 200, jsonBody: { attachments, count: attachments.length } };
   } catch (error: any) {

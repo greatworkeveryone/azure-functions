@@ -120,6 +120,55 @@ describe("getProcedures", () => {
   });
 });
 
+describe("getProcedures: earlier drafts (?draftHistory=slug)", () => {
+  const historyRequest = (slug = "keys") => ({ query: new URLSearchParams({ draftHistory: slug }) }) as unknown as HttpRequest;
+  const historyRow = (n: number) => ({
+    BlocksJson: JSON.stringify([{ id: "b1", kind: "paragraph", text: `text ${n}` }]),
+    HistoryId: n, SavedAt: new Date(`2026-12-${10 + n}T01:00:00Z`), SavedBy: "Connor", Summary: "s", Title: `t${n}`, VersionNo: 3,
+  });
+  const script = (...answers: unknown[][]) => answers.forEach((a) => db.executeQuery.mockResolvedValueOnce(a));
+  const notEditor = () =>
+    auth.requireRole.mockImplementation((_req: unknown, allowed: string[]) => Promise.resolve(allowed.includes("user") ? null : FORBIDDEN));
+
+  it("returns the replaced drafts with who saved them and the text, in the order the database gives (newest first)", async () => {
+    script([{ Audience: "all", EndorsementAuthority: "team" }], [{ TableId: 5 }], [historyRow(2), historyRow(1)]);
+    const body = (await getProcedures(historyRequest(), context)).jsonBody as any;
+    expect(body.history.map((h: any) => h.title)).toEqual(["t2", "t1"]);
+    expect(body.history[0]).toMatchObject({ savedBy: "Connor", version: 3, blocks: [{ kind: "paragraph", text: "text 2" }] });
+    expect(body.history[0].savedAt).toContain("2026-12-12");
+    const sql = String(db.executeQuery.mock.calls[2][1]);
+    expect(sql).toMatch(/ORDER BY ReplacedAt DESC/);
+    expect(sql).toMatch(/TOP \(20\)/);
+  });
+
+  it("never returns more than 20 even if the database does", async () => {
+    script([{ Audience: "all", EndorsementAuthority: "team" }], [{ TableId: 5 }], Array.from({ length: 25 }, (_, i) => historyRow(i)));
+    expect(((await getProcedures(historyRequest(), context)).jsonBody as any).history).toHaveLength(20);
+  });
+
+  it("is empty, not an error, while the table does not exist", async () => {
+    script([{ Audience: "all", EndorsementAuthority: "team" }], [{ TableId: null }]);
+    const response = await getProcedures(historyRequest(), context);
+    expect(response.status).toBe(200);
+    expect((response.jsonBody as any).history).toEqual([]);
+    expect(db.executeQuery).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses anyone who cannot edit procedures, reading nothing", async () => {
+    notEditor();
+    const response = await getProcedures(historyRequest(), context);
+    expect(response.status).toBe(403);
+    expect(db.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("refuses an editor for a procedure written for another team", async () => {
+    auth.rolesForRequest.mockResolvedValue(["facilities_manager"]);
+    script([{ Audience: "accounts", EndorsementAuthority: "team" }]);
+    expect((await getProcedures(historyRequest(), context)).status).toBe(403);
+    expect(db.executeQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("getProcedures: who reads which procedure (U4)", () => {
   const row = (slug: string, audience: string, status = "published") => ({
     Audience: audience, Category: "Field work", Owner: null, Slug: slug, SortOrder: 1,
