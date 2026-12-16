@@ -107,7 +107,7 @@ it("fails loudly when the run itself throws", async () => {
 describe("the registered handler (through runTimer)", () => {
   const handler = registrations.find(([name]) => name === "schedulerTimer")?.[1].handler as (timer: unknown, context: InvocationContext) => Promise<void>;
   const finishRow = () => {
-    const call = db.executeQuery.mock.calls.find(([, sql]: [unknown, string]) => /UPDATE dbo\.TimerRuns/.test(sql));
+    const call = db.executeQuery.mock.calls.find(([, sql]: [unknown, string]) => /INSERT INTO dbo\.TimerRuns/.test(sql));
     return Object.fromEntries(((call?.[2] ?? []) as Array<{ name: string; value: unknown }>).map((p) => [p.name, p.value]));
   };
   const saved = { ...process.env };
