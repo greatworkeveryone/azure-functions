@@ -236,8 +236,8 @@ export async function recordedCoverIds(connection: Connection, subjectType: stri
       continue;
     }
     for (const redirect of Array.isArray((context as { coverRedirects?: unknown } | null)?.coverRedirects) ? ((context as { coverRedirects: { toUserId?: unknown }[] }).coverRedirects) : []) {
-      // Only while the row is live and still aimed at that cover: a take-back moves TargetUserId and leaves the recorded redirect.
-      if (typeof redirect?.toUserId === "number" && Number(row.TargetUserId) === redirect.toUserId) ids.add(redirect.toUserId);
+      // Only while the row is live and still aimed at that cover (a NULL target, as on multi-approver leave rows, counts as still aimed): a take-back moves TargetUserId and leaves the recorded redirect.
+      if (typeof redirect?.toUserId === "number" && (row.TargetUserId == null || Number(row.TargetUserId) === redirect.toUserId)) ids.add(redirect.toUserId);
     }
   }
   return [...ids];
