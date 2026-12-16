@@ -323,6 +323,39 @@ describe("saveProcedureDraft", () => {
     expect((response.jsonBody as any).ok).toBeUndefined();
   });
 
+  it("refuses a first draft when a colleague's draft exists by the time it saves (expectNoDraft, DL-2)", async () => {
+    await saveProcedureDraft(requestWithBody({ ...validDraft, expectNoDraft: true }), context);
+    const [, sql, params] = batchCall()!;
+    expect(params.find((p: any) => p.name === "ExpectNoDraft").value).toBe(true);
+    // The conflict branch fires on a draft that exists, and sits before the UPDATE that would overwrite it.
+    expect(sql).toMatch(/@ExpectNoDraft = 1 AND @PrevAt IS NOT NULL/);
+    expect(sql.indexOf("@ExpectNoDraft = 1")).toBeLessThan(sql.indexOf("UPDATE dbo.ProcedureVersions"));
+    batchReturns([{ ApprovalRequestCleared: false, Outcome: "conflict", UpdatedAt: new Date("2026-10-23T02:00:00Z") }]);
+    expect((await saveProcedureDraft(requestWithBody({ ...validDraft, expectNoDraft: true }), context)).status).toBe(409);
+  });
+
+  it("only treats a literal true as expectNoDraft", async () => {
+    await saveProcedureDraft(requestWithBody({ ...validDraft, expectNoDraft: "yes" }), context);
+    expect(batchCall()![2].find((p: any) => p.name === "ExpectNoDraft").value).toBe(false);
+  });
+
+  it("copies the draft it is about to replace into the history, before the UPDATE, and tolerates the table being absent (DL-2)", async () => {
+    await saveProcedureDraft(requestWithBody(validDraft), context);
+    const [, sql] = batchCall()!;
+    const copy = sql.indexOf("INSERT INTO dbo.ProcedureDraftHistory");
+    expect(copy).toBeGreaterThan(-1);
+    expect(copy).toBeLessThan(sql.indexOf("UPDATE dbo.ProcedureVersions"));
+    expect(sql.slice(copy - 160, copy)).toContain("OBJECT_ID('dbo.ProcedureDraftHistory', 'U') IS NOT NULL");
+    // Every column the copy writes exists in migration 223, with room for what ProcedureVersions holds (088).
+    const migration = require("fs").readFileSync(require("path").join(__dirname, "../../migrations/223_procedure_draft_history.sql"), "utf8") as string;
+    const columns = /INSERT INTO dbo\.ProcedureDraftHistory \(([^)]*)\)/.exec(sql)![1].split(",").map((c: string) => c.trim());
+    for (const column of columns) expect(migration).toMatch(new RegExp(`\\b${column}\\s+(NVARCHAR|INT|DATETIME2)`));
+    expect(migration).toMatch(/Title\s+NVARCHAR\(256\)/);
+    expect(migration).toMatch(/Summary\s+NVARCHAR\(512\)/);
+    expect(migration).toMatch(/SavedBy\s+NVARCHAR\(256\)/);
+    expect(migration).not.toMatch(/\b(DROP|DELETE|UPDATE|TRUNCATE)\b\s/i);
+  });
+
   it("sends no version when the client sent none (last writer wins, as before)", async () => {
     await saveProcedureDraft(requestWithBody(validDraft), context);
     expect(batchCall()![2].find((p: any) => p.name === "ExpectedAt").value).toBeNull();

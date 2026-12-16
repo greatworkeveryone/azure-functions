@@ -9,6 +9,14 @@
 // value this endpoint and getProcedures' createdAt return). When sent and the draft
 // has since been saved, published or removed, nothing is written and the answer is
 // 409 with the current updatedAt. Omitted, the save is last-writer-wins as before.
+// Optional `expectNoDraft: true`: the editor opened the procedure with no draft (just after a publish, or a new
+// slug). When a draft exists by the time the save runs, nothing is written and the answer is 409, so a first draft
+// cannot overwrite a colleague's. Without either token the save is last-writer-wins, for old clients only: the
+// screens always send one.
+//
+// Before a draft is replaced its text is copied to dbo.ProcedureDraftHistory (migration 223, append-only). The copy
+// is skipped, not failed, while that table does not exist yet.
+//
 // The response carries the new updatedAt and approvalRequestCleared (true when the
 // save withdrew a pending request for approval).
 //
@@ -77,6 +85,8 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
       return { status: 400, jsonBody: { error: "updatedAt must be the date-time of the draft you were shown" } };
     }
 
+    const expectNoDraft = body?.expectNoDraft === true;
+
     const rawSection = body?.sectionId;
     const sectionId = rawSection === undefined || rawSection === null ? null : parseSectionId(rawSection);
     if (rawSection !== undefined && rawSection !== null && sectionId === null) {
@@ -119,12 +129,19 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
        SELECT @PrevAt = CreatedAt, @HadRequest = CASE WHEN ApprovalRequestedAt IS NULL THEN 0 ELSE 1 END
        FROM dbo.ProcedureVersions WITH (UPDLOCK, HOLDLOCK) WHERE Slug = @Slug AND Status = 'draft';
 
-       IF @ExpectedAt IS NOT NULL AND (@PrevAt IS NULL OR @PrevAt <> CAST(@ExpectedAt AS DATETIME2(0)))
+       IF (@ExpectedAt IS NOT NULL AND (@PrevAt IS NULL OR @PrevAt <> CAST(@ExpectedAt AS DATETIME2(0))))
+          OR (@ExpectNoDraft = 1 AND @PrevAt IS NOT NULL)
        BEGIN
          ROLLBACK TRANSACTION;
          SELECT 'conflict' AS Outcome, @PrevAt AS UpdatedAt, CAST(0 AS BIT) AS ApprovalRequestCleared;
          RETURN;
        END
+
+       -- Keep the text about to be replaced (DL-2). Skipped until migration 223 has been applied.
+       IF @PrevAt IS NOT NULL AND OBJECT_ID('dbo.ProcedureDraftHistory', 'U') IS NOT NULL
+         INSERT INTO dbo.ProcedureDraftHistory (Slug, VersionNo, Title, Summary, BlocksJson, SavedBy, SavedAt, ReplacedBy)
+         SELECT Slug, VersionNo, Title, Summary, BlocksJson, CreatedBy, CreatedAt, @Author
+         FROM dbo.ProcedureVersions WHERE Slug = @Slug AND Status = 'draft';
 
        -- An edit withdraws any request for approval: what was asked about is gone.
        UPDATE dbo.ProcedureVersions
@@ -156,6 +173,7 @@ export async function saveProcedureDraft(request: HttpRequest, context: Invocati
         { name: "Blocks", type: TYPES.NVarChar, value: blocksJson },
         { name: "Author", type: TYPES.NVarChar, value: author?.name ?? author?.email ?? "Unknown" },
         { name: "ExpectedAt", type: TYPES.DateTime2, value: expectedAt },
+        { name: "ExpectNoDraft", type: TYPES.Bit, value: expectNoDraft },
         { name: "SectionId", type: TYPES.Int, value: sectionId },
         { name: "SectionName", type: TYPES.NVarChar, value: sectionName },
       ],
