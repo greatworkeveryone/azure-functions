@@ -177,6 +177,13 @@ describe("deleteAttachment archives the row and keeps the file (DL-6)", () => {
     }));
   });
 
+  it("records a file on neither a job nor a work request against the attachment itself", async () => {
+    ledger().record.mockClear();
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/x/${UUID}.pdf`, { JobID: null, WorkRequestID: null }) : []));
+    expect((await deleteAttachment(post({ AttachmentID: 5 }), ctx)).status).toBe(200);
+    expect(ledger().record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "attachment.archive", subject: { id: 5, type: "attachment" } }));
+  });
+
   it("rolls back when the ledger row cannot be written, so nothing is archived unrecorded", async () => {
     db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`) : []));
     ledger().record.mockRejectedValueOnce(new Error("ledger down"));

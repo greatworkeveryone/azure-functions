@@ -35,10 +35,35 @@ export const ASSET_LIST_COLUMNS = `
   a.Responsibility, a.Status, a.Criticality,
   a.ServiceContractorId, c.ContractorName AS ServiceContractorName,
   a.Notes, a.Source, a.ExternalId, a.VerifiedAt, a.VerifiedBy,
-  a.CreatedAt, a.CreatedBy, a.UpdatedAt, a.UpdatedBy, a.ArchivedAt, a.ArchivedBy, a.Version
+  a.CreatedAt, a.CreatedBy, a.UpdatedAt, a.UpdatedBy, a.ArchivedAt, a.ArchivedBy
 `;
 
 export const ASSET_DETAIL_COLUMNS = `${ASSET_LIST_COLUMNS}, a.Specs`;
+
+// Assets.Version (migration 224) is applied by hand and can lag the deploy: detect it once per
+// instance and, while it is absent, read and write exactly as before (no rowVersion, no stale check).
+let versionColumn: Promise<boolean> | null = null;
+
+export function resetAssetVersionProbe(): void {
+  versionColumn = null;
+}
+
+export async function assetsHaveVersion(connection: Connection): Promise<boolean> {
+  if (!versionColumn) {
+    versionColumn = executeQuery(connection, `SELECT COL_LENGTH(N'dbo.Assets', N'Version') AS Len`, []).then((rows) => {
+      const present = rows[0]?.Len != null;
+      if (!present) console.warn("dbo.Assets.Version is missing (migration 224 not applied): asset edits are not version-checked");
+      return present;
+    });
+    versionColumn.catch(() => { versionColumn = null; });
+  }
+  return versionColumn;
+}
+
+/** The asset column list, with the version when the column exists. */
+export async function assetColumns(connection: Connection, base: string): Promise<string> {
+  return (await assetsHaveVersion(connection)) ? `${base}, a.Version` : base;
+}
 
 export const ASSET_FROM = `
   FROM dbo.Assets a
@@ -169,15 +194,16 @@ export async function fetchAsset(
   options: { forUpdate?: boolean } = {},
 ): Promise<SqlRow | null> {
   const params = [{ name: "AssetId", type: TYPES.Int, value: assetId }];
+  const columns = await assetColumns(connection, ASSET_DETAIL_COLUMNS);
   const rows = options.forUpdate
     ? await executeQuery(
         connection,
-        `SELECT ${ASSET_DETAIL_COLUMNS} ${ASSET_FROM_FOR_UPDATE} WHERE a.AssetId = @AssetId`,
+        `SELECT ${columns} ${ASSET_FROM_FOR_UPDATE} WHERE a.AssetId = @AssetId`,
         params,
       )
     : await executeQuery(
         connection,
-        `SELECT ${ASSET_DETAIL_COLUMNS} ${ASSET_FROM} WHERE a.AssetId = @AssetId`,
+        `SELECT ${columns} ${ASSET_FROM} WHERE a.AssetId = @AssetId`,
         params,
       );
   return rows[0] ?? null;

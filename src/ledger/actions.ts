@@ -89,8 +89,8 @@ export const LEDGER_ACTIONS = {
   // (legacy work-request intake) have no subject here and are not ledgered.
   "attachment.delete": { exception: true, reasonRequired: false, subjects: ["job"] },
   // A file removed from a job or work request is archived, never deleted (DL-6); restore puts it back.
-  "attachment.archive": { exception: true, reasonRequired: false, subjects: ["job", "work_request"] },
-  "attachment.restore": { exception: false, reasonRequired: false, subjects: ["job", "work_request"] },
+  "attachment.archive": { exception: true, reasonRequired: false, subjects: ["attachment", "job", "work_request"] },
+  "attachment.restore": { exception: false, reasonRequired: false, subjects: ["attachment", "job", "work_request"] },
 
   // Role, limit and attribution decisions (WP19b)
   "approval_limit.change": { exception: true, reasonRequired: false, subjects: ["approval_limit"] },

@@ -29,6 +29,7 @@ import {
 import {
   ASSET_FROM,
   ASSET_LIST_COLUMNS,
+  assetColumns,
   authorize,
   badRequest,
   errorMessage,
@@ -95,9 +96,10 @@ export async function getAssets(
   let connection;
   try {
     connection = await createRequestConnection(auth.token);
+    const columns = await assetColumns(connection, ASSET_LIST_COLUMNS);
     const rows = await executeQuery(
       connection,
-      `SELECT ${topClause}${ASSET_LIST_COLUMNS}
+      `SELECT ${topClause}${columns}
        ${ASSET_FROM}
        ${whereSql}
        ORDER BY a.BuildingId, a.Category, a.Name, a.AssetId${paginationSqlSuffix(pagination)}`,

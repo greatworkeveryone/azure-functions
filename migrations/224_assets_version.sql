@@ -15,8 +15,9 @@
 -- server gives every existing row its first value, so no default is needed and no row is rewritten
 -- by us. Nothing is dropped, narrowed, renamed or updated. dbo.Assets has no other ROWVERSION.
 --
--- RUNBOOK: apply 224 BEFORE the build that serves the asset routes with Version, or the assets
--- list and every asset write fail on an unknown column name.
+-- RUNBOOK: 224 may follow the deploy. The asset routes detect the column once per instance and,
+-- while it is missing, read and write as before (no rowVersion, no stale check, a warning is logged);
+-- restart the Function App after applying it so the check turns on.
 
 IF COL_LENGTH('dbo.Assets', 'Version') IS NULL
   ALTER TABLE dbo.Assets ADD Version ROWVERSION;

@@ -72,7 +72,7 @@ describe("deleteAttachment", () => {
     const res = await handler("deleteAttachment")(post({ AttachmentID: 7 }), ctx);
     expect(res.status).toBe(422);
     expect(res.jsonBody.error).toBe(
-      "This file is attached to quote 261014-QT-42-ACM-1, so it can't be deleted. Take it off there first.",
+      "This file is attached to quote 261014-QT-42-ACM-1, so it can't be removed. Take it off there first.",
     );
     expect(blob.deleteBlob).not.toHaveBeenCalled();
     expect(ran(/DELETE FROM Attachments/)).toBe(false);
@@ -86,7 +86,7 @@ describe("deleteAttachment", () => {
     ];
     const res = await handler("deleteAttachment")(post({ AttachmentID: 7 }), ctx);
     expect(res.jsonBody.error).toBe(
-      "This file is attached to quote QT-1, purchase order #4 and invoice IV-2, so it can't be deleted. Take it off there first.",
+      "This file is attached to quote QT-1, purchase order #4 and invoice IV-2, so it can't be removed. Take it off there first.",
     );
   });
 
@@ -100,7 +100,7 @@ describe("deleteAttachment", () => {
     tenancyDocument = [{ LegalName: "Acme Pty Ltd" }];
     const res = await handler("deleteAttachment")(post({ AttachmentID: 7 }), ctx);
     expect(res).toEqual({
-      jsonBody: { error: "This file is a lease document of Acme Pty Ltd, so it can't be deleted. Archive it instead." },
+      jsonBody: { error: "This file is a lease document of Acme Pty Ltd, so it can't be removed. Archive it instead." },
       status: 422,
     });
     expect(blob.deleteBlob).not.toHaveBeenCalled();

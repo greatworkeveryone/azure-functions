@@ -533,7 +533,8 @@ async function listParentAttachments(
 // archived (ArchivedAt / ArchivedBy, migration 135), the blob stays in storage, and the
 // removal is ledgered as attachment.archive on the job, or on the work request when the
 // file has no job. Lists, packets and counts leave archived rows out. `restore: true`
-// puts it back (same gate; ledgered as attachment.restore). The route keeps its old name
+// puts it back (same gate; ledgered as attachment.restore). A file on neither a job nor a work request is
+// ledgered against the attachment itself. The route keeps its old name
 // so the roles that may call it do not change.
 
 async function handleDeleteAttachment(
@@ -650,6 +651,9 @@ async function handleDeleteAttachment(
         await record(connection, { ...entry, [restore ? "after" : "before"]: snapshot, buildingId: scope.buildingId, jobId: scope.jobId, subject: { id: jobId, type: "job" } });
       } else if (workRequestId !== null) {
         await record(connection, { ...entry, [restore ? "after" : "before"]: snapshot, subject: { id: workRequestId, type: "work_request" } });
+      } else {
+        // A file on neither a job nor a work request: the file itself is the subject, so the removal is still recorded.
+        await record(connection, { ...entry, [restore ? "after" : "before"]: snapshot, subject: { id: attachmentId, type: "attachment" } });
       }
       await commitTransaction(connection);
     } catch (err) {
@@ -660,7 +664,7 @@ async function handleDeleteAttachment(
     return { status: 200, jsonBody: restore ? { restored: attachmentId } : { archived: attachmentId } };
   } catch (error: any) {
     context.error("deleteAttachment failed:", error.message);
-    return errorResponse("Delete failed", error.message);
+    return errorResponse("Remove failed", error.message);
   } finally {
     if (connection) closeConnection(connection);
   }

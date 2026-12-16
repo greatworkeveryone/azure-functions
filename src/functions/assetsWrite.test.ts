@@ -35,6 +35,7 @@ jest.mock("../ledger/actor", () => ({
   resolveLedgerActor: jest.fn().mockResolvedValue({ kind: "user", name: "Connor", role: "facilities", userId: 7 }),
 }));
 
+import { resetAssetVersionProbe } from "../assetRegisterSupport";
 import { archiveAsset } from "./archiveAsset";
 import { upsertAsset } from "./upsertAsset";
 import { verifyAsset } from "./verifyAsset";
@@ -163,6 +164,7 @@ const type = (overrides: Row = {}): Row => ({
 const NEW_ASSET = { buildingId: 1, category: "HVAC / mechanical", name: "Chiller 1" };
 
 beforeEach(() => {
+  resetAssetVersionProbe();
   jest.clearAllMocks();
   db.executeQuery.mockReset();
   db.executeQuery.mockResolvedValue([]);
@@ -529,14 +531,40 @@ describe("upsertAsset: concurrent edits and history (DL-5)", () => {
     expect(db.rollbackTransaction).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses an edit that names no version, or a malformed one, before writing", async () => {
+  it("accepts an edit with no version (an old tab) and still ledgers it; refuses a malformed one", async () => {
+    route(updating(asset({ SerialNumber: "SN-OLD" })));
+    const ok = await upsertAsset(rawPost({ assetId: 12, notes: "x" }), context);
+    expect(ok.status).toBe(200);
+    expect(queries(UPDATE)).toHaveLength(1);
+    const [call] = queries(LEDGER);
+    expect(JSON.parse(String(paramsOf(call).Before))).toMatchObject({ assetId: 12, serialNumber: "SN-OLD" });
+
+    db.executeQuery.mockClear();
     route(updating(asset()));
-    for (const body of [{ assetId: 12, notes: "x" }, { assetId: 12, notes: "x", rowVersion: "nope" }]) {
-      const response = await upsertAsset(rawPost(body), context);
-      expect(response.status).toBe(400);
-      expect((response.jsonBody as { code: string }).code).toBe("ASSET_VERSION_REQUIRED");
-    }
+    const bad = await upsertAsset(rawPost({ assetId: 12, notes: "x", rowVersion: "nope" }), context);
+    expect(bad.status).toBe(400);
     expect(queries(UPDATE)).toHaveLength(0);
+  });
+
+  describe("while Assets.Version is not applied yet", () => {
+    const PROBE = /COL_LENGTH\(N'dbo\.Assets', N'Version'\)/;
+    const withColumn = (present: boolean): Route[] => [{ match: PROBE, rows: present ? [{ Len: 8 }] : [{ Len: null }] }];
+
+    it("reads without a.Version, saves as before, and asks the database only once", async () => {
+      route([...withColumn(false), ...updating(asset({ Version: undefined }))]);
+      const first = await upsertAsset(rawPost({ assetId: 12, notes: "x", rowVersion: VERSION }), context);
+      expect(first.status).toBe(200);
+      await upsertAsset(rawPost({ assetId: 12, notes: "y" }), context);
+      expect(queries(PROBE)).toHaveLength(1);
+      for (const [, sql] of queries(ASSET_BY_ID)) expect(sql).not.toContain("a.Version");
+      expect(queries(LEDGER)).toHaveLength(2);
+    });
+
+    it("selects a.Version once the column is there", async () => {
+      route([...withColumn(true), ...updating(asset())]);
+      await upsertAsset(rawPost({ assetId: 12, notes: "x", rowVersion: VERSION }), context);
+      expect(queries(ASSET_BY_ID)[0][1]).toContain("a.Version");
+    });
   });
 
   it("reads the asset under an update lock, so the version it checks is the one it writes over", async () => {

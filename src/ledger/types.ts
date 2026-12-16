@@ -14,6 +14,7 @@ export type LedgerSubjectType =
   | "agreed_service"
   | "app_user"
   | "asset"
+  | "attachment"
   | "approval_limit"
   | "billing_hold"
   | "billing_run"

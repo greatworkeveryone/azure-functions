@@ -13,9 +13,9 @@
 //   - verification: `verified: true` stamps the caller; otherwise changing locationId,
 //     category, assetTypeId/assetTypeNote, make, model or serialNumber clears an
 //     existing stamp. Any other edit leaves it alone.
-//   - an edit by assetId must send the `rowVersion` it read (400 ASSET_VERSION_REQUIRED without one); the row is
-//     read under an update lock and a mismatch is 409 ASSET_STALE carrying the current asset (DL-5). Imports that
-//     match on source + externalId are not user edits and carry no version.
+//   - an edit that sends the `rowVersion` it read is checked under an update lock: a mismatch is 409 ASSET_STALE
+//     carrying the current asset (DL-5). An edit with none (an old tab) is accepted as before, and so is every
+//     edit while migration 224 (Assets.Version) is not yet applied.
 //   - every edit is ledgered as asset.update with the asset before and after, in the same transaction.
 // Response: { asset, created } - asset is AssetApi including specs.
 
@@ -346,13 +346,11 @@ async function applyUpsert(
     }
     // Rule 6: an edit carries the version it was read with; the last save no longer wins.
     if (!matchedByExternalId) {
-      if (input.rowVersion === undefined || !ROW_VERSION_RE.test(input.rowVersion)) {
-        return txFail({
-          jsonBody: { code: "ASSET_VERSION_REQUIRED", error: "This edit does not say which version of the asset it started from. Reload and try again." },
-          status: 400,
-        });
+      // No rowVersion (an old tab) is accepted as before; only a stale one is refused. Without the column nothing can be checked.
+      if (input.rowVersion !== undefined) {
+        if (!ROW_VERSION_RE.test(input.rowVersion)) return txFail(badRequest("rowVersion is not a version this server issued. Reload and try again."));
+        if (Buffer.isBuffer(current.Version) && rowVersionOf(current) !== input.rowVersion) return txFail(staleAssetResponse(current));
       }
-      if (rowVersionOf(current) !== input.rowVersion) return txFail(staleAssetResponse(current));
     }
     // A match on (source, externalId) already proves both are unchanged.
     if (!matchedByExternalId) {
