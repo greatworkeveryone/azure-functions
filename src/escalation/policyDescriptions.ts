@@ -24,6 +24,7 @@ export const POLICY_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "job.invoice_waiting": "An invoice has waited too long for approval.",
   "job.manual": "Someone escalates a job by hand.",
   "job.next_step": "A job was handed on with a next step that is not done yet.",
+  "job.part_done": "The person a job is assigned to said their part is finished, so the person who raised it is told. Seeded on.",
   "job.past_due": "A job passed its due date.",
   "job.quote_not_back": "A quote request has had no answer for too long.",
   "job.stalled_unacknowledged": "A job has not moved for too long and nobody picked it up.",

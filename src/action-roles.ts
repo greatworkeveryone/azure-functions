@@ -606,8 +606,8 @@ export const ACTION_ROLES = {
   },
   raiseJob: {
     gate: [A.USER],
-    routes: ["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports", "replyToJobQuestion"],
-    why: "Raise a job (STAGING-NOTES U3, replacing Report a problem): any signed-in member of staff files one with the short form, which goes to the facilities person for the building to acknowledge, and reads only the jobs they raised, with progress, photos and no money, and answers facilities' questions on them (a plain-text reply on a job they raised; never anyone else's). Their old reports stay readable. The raiser is the verified token, never the body. This is separate from editJobs: it gives no read or edit of anyone else's job.",
+    routes: ["raiseJob", "getMyJobs", "getMyJob", "getMyStaffReports", "replyToJobQuestion", "markMyPartDone"],
+    why: "Raise a job (STAGING-NOTES U3, replacing Report a problem): any signed-in member of staff files one with the short form, which goes to the facilities person for the building to acknowledge, and reads only the jobs they raised, with progress, photos and no money, and answers facilities' questions on them (a plain-text reply on a job they raised; never anyone else's). markMyPartDone is the other own-record route: only the person the job is assigned to, on an open job, tells its owner their part is done (a history note and one notice; no status or money change). Their old reports stay readable. The raiser is the verified token, never the body. This is separate from editJobs: it gives no read or edit of anyone else's job.",
   },
   viewUsageAnalytics: {
     gate: [A.ADMIN, A.DIRECTOR],

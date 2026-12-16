@@ -46,3 +46,45 @@ export function contactDetailsChanged(
 
 /** Who a hold started by the myBuildings sync is attributed to: nobody in Floorplan, so nobody can tick past it as the editor. */
 export const SYNC_CHANGED_BY = "myBuildings sync";
+
+export interface ContactValueChange {
+  now: string | null;
+  was: string | null;
+}
+export interface ContactChange {
+  abn?: ContactValueChange;
+  email?: ContactValueChange;
+}
+
+/**
+ * What a pending contact change was and is, for the person asked to confirm it. `now` is the stored contractor row;
+ * `was` is the first ledger snapshot since the last confirmation that carries the field (the value before the first
+ * unconfirmed change). Never read from a request. A field with no ledger evidence, or that ends up unchanged
+ * (compared trimmed and case-folded), is left out; null when neither field differs.
+ */
+export function contactChangeFromLedger(
+  current: { ABN?: unknown; EmailAddress?: unknown },
+  beforeSnapshots: readonly (string | null | undefined)[],
+): ContactChange | null {
+  const clean = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
+  const norm = (value: string | null) => (value ?? "").toLowerCase();
+  const parsed: Record<string, unknown>[] = [];
+  for (const raw of beforeSnapshots) {
+    if (!raw) continue;
+    try {
+      const value = JSON.parse(raw);
+      if (value && typeof value === "object" && !Array.isArray(value)) parsed.push(value as Record<string, unknown>);
+    } catch {
+      /* an unreadable snapshot is no evidence */
+    }
+  }
+  const out: ContactChange = {};
+  for (const [field, key] of [["email", "EmailAddress"], ["abn", "ABN"]] as const) {
+    const snapshot = parsed.find((entry) => key in entry);
+    if (!snapshot) continue;
+    const was = clean(snapshot[key]);
+    const now = clean(current[key]);
+    if (norm(was) !== norm(now)) out[field] = { now, was };
+  }
+  return out.email || out.abn ? out : null;
+}

@@ -3,25 +3,35 @@
 // checks the capability its own action's gate is built from, and never the person who asked: for them it is Waiting.
 
 import { executeQuery, type SqlRow } from "../../db";
-import { holdEndsAt } from "../../contractorContactHold";
+import { contactChangeFromLedger, holdEndsAt } from "../../contractorContactHold";
 import type { Candidate, SourceAdapter } from "../types";
 import { roleLabel } from "../../escalation/roles";
 import { holds, iso, personName, sameText, text } from "../util";
 
 export interface ApprovalFacts {
   broadcasts: SqlRow[];
+  contactHistory?: SqlRow[];
   contacts: SqlRow[];
   grants: SqlRow[];
   procedures: SqlRow[];
   proposals: SqlRow[];
 }
 
+// The before-snapshots of every edit and sync to a contractor with an unconfirmed change, since its last confirmation,
+// oldest first. The old email and ABN come from here (the stored record), never from a request.
+const CONTACT_HISTORY_SQL = `SELECT l.SubjectId, l.[Before] FROM dbo.DecisionLedger l
+  WHERE l.SubjectType = N'contractor' AND l.Action IN (N'contractor.update', N'contractor.sync')
+    AND l.SubjectId IN (SELECT TOP (100) CAST(ContractorID AS nvarchar(64)) FROM dbo.Contractors WHERE ContactChangedAt IS NOT NULL AND ContactConfirmedAt IS NULL ORDER BY ContractorID)
+    AND l.LedgerId > ISNULL((SELECT MAX(c.LedgerId) FROM dbo.DecisionLedger c WHERE c.SubjectType = N'contractor' AND c.SubjectId = l.SubjectId AND c.Action = N'contractor.contact_confirm'), 0)
+  ORDER BY l.LedgerId`;
+
 export const approvalsSource: SourceAdapter<ApprovalFacts> = {
   name: "approvals",
   async load(connection) {
     return {
       broadcasts: await executeQuery(connection, `SELECT TOP (100) CorrespondenceId, Subject, RecipientCount, CreatedByOid, CreatedByName, CreatedAt FROM dbo.Correspondence WHERE Status = 'awaiting_approval' ORDER BY CorrespondenceId`),
-      contacts: await executeQuery(connection, `SELECT TOP (100) ContractorID, ContractorName, ContactChangedAt, ContactChangedBy, ContactChangedByOid FROM dbo.Contractors WHERE ContactChangedAt IS NOT NULL AND ContactConfirmedAt IS NULL ORDER BY ContractorID`),
+      contactHistory: await executeQuery(connection, CONTACT_HISTORY_SQL),
+      contacts: await executeQuery(connection, `SELECT TOP (100) ContractorID, ContractorName, EmailAddress, ABN, ContactChangedAt, ContactChangedBy, ContactChangedByOid FROM dbo.Contractors WHERE ContactChangedAt IS NOT NULL AND ContactConfirmedAt IS NULL ORDER BY ContractorID`),
       grants: await executeQuery(connection, `SELECT TOP (100) g.GrantID, g.TargetUserID, g.RequestedRole, g.RequestedByOid, g.RequestedByName, g.RequestedAt, u.DisplayName AS TargetName, u.EntraOid AS TargetOid FROM dbo.PendingRoleGrants g JOIN dbo.AppUsers u ON u.UserID = g.TargetUserID WHERE g.Status = N'pending' ORDER BY g.GrantID`),
       procedures: await executeQuery(connection, `SELECT TOP (100) v.Slug, v.Title, v.ApprovalRequestedAt, v.ApprovalRequestedBy, v.ApprovalRequestedFromUserId, v.ApprovalRequestedFromName FROM dbo.ProcedureVersions v WHERE v.Status = 'draft' AND v.ApprovalRequestedAt IS NOT NULL ORDER BY v.ApprovalRequestedAt`),
       proposals: await executeQuery(connection, `SELECT TOP (100) ProposalId, Operation, SubjectType, SubjectId, JobId, ProposedBy, ProposedByOid, ProposedAt FROM dbo.MyobProposals WHERE State = N'proposed' ORDER BY ProposalId`),
@@ -65,7 +75,9 @@ export const approvalsSource: SourceAdapter<ApprovalFacts> = {
       const own = viewer.oid !== null && row.ContactChangedByOid === viewer.oid;
       const canAct = !own && holds(viewer, "confirmContractorContact");
       if (!canAct && !own) continue;
-      add({ canAct, from: text(row.ContactChangedBy), group: canAct ? "decide" : "waiting", id: `contractor_contact:${row.ContractorID}`, kind: "contractor_contact", link: `/contractors?contractorId=${row.ContractorID}`, subject: `Changed email or ABN · ${text(row.ContractorName) ?? "a contractor"}`, verb: canAct ? "Confirm contact change" : "Waiting for a second person", waitingSince: iso(changed), with: canAct ? null : "an accounts manager" });
+      const history = (facts.contactHistory ?? []).filter((entry) => String(entry.SubjectId) === String(row.ContractorID)).map((entry) => (typeof entry.Before === "string" ? entry.Before : null));
+      const contactChange = canAct ? contactChangeFromLedger(row, history) : null;
+      add({ canAct, ...(contactChange ? { contactChange } : {}), from: text(row.ContactChangedBy), group: canAct ? "decide" : "waiting", id: `contractor_contact:${row.ContractorID}`, kind: "contractor_contact", link: `/contractors?contractorId=${row.ContractorID}`, subject: `Changed email or ABN · ${text(row.ContractorName) ?? "a contractor"}`, verb: canAct ? "Confirm contact change" : "Waiting for a second person", waitingSince: iso(changed), with: canAct ? null : "an accounts manager" });
     }
     return out;
   },

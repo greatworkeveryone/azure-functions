@@ -3,6 +3,7 @@
 // and a pure derive step (what this viewer sees of the facts). Nothing here sends anything or changes any record.
 
 import type { Connection } from "tedious";
+import type { ContactChange } from "../contractorContactHold";
 import type { AuthorityFacts } from "../approvalAuthority";
 import type { ReportingLink, StaffMember } from "../leavePolicy";
 import type { DirectoryUser } from "../escalation/types";
@@ -26,6 +27,8 @@ export interface Obligation {
   kind: string;
   /** The page, at the control that completes it. A path inside the app. */
   link: string;
+  /** Contractor contact changes, for the person asked to confirm: the stored old and new email and ABN. */
+  contactChange?: ContactChange;
   money?: { amount: number | null; subject: "invoice" | "purchase_order" | "quote" };
   /** The place: a building, or null. */
   place: string | null;
