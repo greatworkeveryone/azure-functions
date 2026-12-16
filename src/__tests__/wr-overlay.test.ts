@@ -71,7 +71,7 @@ describe("workRequestSelectColumns", () => {
   test("WR_OVERLAY_JOIN includes grouped AttachmentCount join (replaces O(N) correlated subquery)", () => {
     assert.match(
       WR_OVERLAY_JOIN,
-      /LEFT JOIN \(SELECT WorkRequestID, COUNT\(\*\) AS AttachmentCount FROM Attachments GROUP BY WorkRequestID\) ac/,
+      /LEFT JOIN \(SELECT WorkRequestID, COUNT\(\*\) AS AttachmentCount FROM Attachments WHERE ArchivedAt IS NULL GROUP BY WorkRequestID\) ac/,
     );
   });
 });

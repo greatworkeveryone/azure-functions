@@ -228,6 +228,15 @@ describe("deleteAttachment archives the row and keeps the file (DL-6)", () => {
     expect(sqlCalls().some((s: string) => ARCHIVE.test(s))).toBe(false);
   });
 
+  it("refuses a restore from someone who is neither the uploader nor an admin, and writes nothing", async () => {
+    ledger().record.mockClear();
+    auth.rolesForRequest.mockResolvedValue(["facilities"]);
+    db.executeQuery.mockImplementation(async (_c: unknown, sql: string) => (sql.includes("FROM Attachments a") ? row(`attachments/jobs/12/${UUID}.pdf`, { ArchivedAt: new Date(), UploadedBy: "other" }) : []));
+    expect((await deleteAttachment(post({ AttachmentID: 5, restore: true }), ctx)).status).toBe(403);
+    expect(sqlCalls().some((s: string) => /ArchivedAt = NULL/.test(s))).toBe(false);
+    expect(ledger().record).not.toHaveBeenCalled();
+  });
+
   it("leaves archived files out of the job and work-request lists", async () => {
     db.executeQuery.mockResolvedValue([]);
     await getAttachments(get({ jobId: "12" }), ctx);
